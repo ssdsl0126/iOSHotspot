@@ -70,8 +70,6 @@ legacy_filter=$(bootstrap_path /Library/MobileSubstrate/DynamicLibraries/iOSHots
 rm -f "$legacy_helper" "$legacy_library" "$legacy_filter"
 app=$(bootstrap_path /Applications/iOSHotspot.app)
 uicache -p "$app"
-stage='启动项目后台'
-launchctl bootstrap system "$plist"
 reload_service() {
  label=$1
  for domain in system user/foreground user/501 gui/501; do
@@ -89,6 +87,9 @@ reload_service com.apple.wifid
 reload_service com.apple.UserEventAgent-System
 stage='核对三个模块宿主'
 "$helper" verify-hooks
+# 后台初始化会连接共享及Wi-Fi服务；宿主全部重载就绪后再启动，避免连接到正退出的旧进程。
+stage='启动项目后台'
+launchctl bootstrap system "$plist"
 stage='核对后台通信'
 "$helper" verify-service
 "$helper" cleanup-legacy
