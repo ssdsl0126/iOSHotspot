@@ -1,0 +1,18 @@
+# 仅跟踪项目必需文件；其余目录和本地文件整体忽略。
+/*
+!/.gitignore
+!/.gitmodules
+!/Makefile
+!/src/
+!/packaging/
+!/scripts/
+!/third_party/
+
+/scripts/*
+!/scripts/build.sh
+/third_party/*
+!/third_party/libroot/
+!/third_party/qrcodegen/
+!/third_party/theos-headers/
+
+**/.DS_Store
