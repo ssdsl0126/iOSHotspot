@@ -9,9 +9,9 @@
 static inline NSString *IHJailbreakPath(NSString *path) {
     return JBROOT_PATH_NSSTRING(path);
 }
-#define IHDataDirectory IHJailbreakPath(@"/var/lib/ioshotspot")
-#define IHRuntimeDirectory IHJailbreakPath(@"/var/run/ioshotspot")
-#define IHLogDirectory IHJailbreakPath(@"/var/log/ioshotspot")
+#define IHDataDirectory IHJailbreakPath(@"/var/lib/com.newbie.ioshotspot")
+#define IHRuntimeDirectory IHJailbreakPath(@"/var/run/com.newbie.ioshotspot")
+#define IHLogDirectory IHJailbreakPath(@"/var/log/com.newbie.ioshotspot")
 #define IHStorePath [IHDataDirectory stringByAppendingPathComponent:@"store.json"]
 #define IHNetworkJournalPath [IHDataDirectory stringByAppendingPathComponent:@"network-journal.json"]
 #define IHSourceRuntimePath [IHDataDirectory stringByAppendingPathComponent:@"source-runtime.json"]

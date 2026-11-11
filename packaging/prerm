@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 case ${1:-remove} in remove|deconfigure) ;; *) exit 0 ;; esac
-package=com.ssdsl.ioshotspot
+package=com.newbie.ioshotspot
 # dpkg 清单的路径可直接交给当前 bootstrap，避免 RootHide 的根前缀被重复转换。
 files=$(dpkg-query -L "$package")
 daemon=$(printf '%s\n' "$files" | sed -n '\|/usr/libexec/ioshotspotd$|p')

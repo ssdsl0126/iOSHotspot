@@ -18,7 +18,7 @@
 #include <sys/socket.h>
 extern char **environ;
 
-static const char *IHNativeNotification="com.ssdsl.ioshotspot.native-vpn-state";
+static const char *IHNativeNotification="com.newbie.ioshotspot.native-vpn-state";
 static const char *IHSourcePolicyBuild="native-wifi-prefix-v1";
 
 // 缺少选项时默认IPv4单栈，不自动开启IPv6共享。
@@ -104,6 +104,6 @@ static NSString *IHNativeIfconfigUntil(NSArray<NSString*> *arguments,double dead
  while(IHMonotonicTime()<limit){char buffer[4096];ssize_t size;while((size=read(pipes[0],buffer,sizeof(buffer)))>0&&data.length<128*1024)[data appendBytes:buffer length:(NSUInteger)size];if(waitpid(pid,&status,WNOHANG)==pid){finished=YES;break;}usleep(10000);}
  if(!finished){kill(pid,SIGKILL);waitpid(pid,&status,0);}char buffer[4096];ssize_t size;while((size=read(pipes[0],buffer,sizeof(buffer)))>0&&data.length<128*1024)[data appendBytes:buffer length:(NSUInteger)size];close(pipes[0]);
  NSString *text=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]?:@"";
- if(!finished||!WIFEXITED(status)||WEXITSTATUS(status)){if(error)*error=[NSError errorWithDomain:@"com.ssdsl.ioshotspot.native" code:finished?WEXITSTATUS(status):ETIMEDOUT userInfo:@{NSLocalizedDescriptionKey:text.length?text:@"原生网桥命令未完成。"}];return nil;}return text;
+ if(!finished||!WIFEXITED(status)||WEXITSTATUS(status)){if(error)*error=[NSError errorWithDomain:@"com.newbie.ioshotspot.native" code:finished?WEXITSTATUS(status):ETIMEDOUT userInfo:@{NSLocalizedDescriptionKey:text.length?text:@"原生网桥命令未完成。"}];return nil;}return text;
 }
 static NSString *IHNativeIfconfig(NSArray<NSString*> *arguments,NSError **error){return IHNativeIfconfigUntil(arguments,IHMonotonicTime()+3,error);}

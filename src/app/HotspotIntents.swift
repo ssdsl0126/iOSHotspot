@@ -48,7 +48,7 @@ private enum HotspotActionClient {
             }
         }
     }
-    private static let queue = DispatchQueue(label: "com.ssdsl.ioshotspot.intents")
+    private static let queue = DispatchQueue(label: "com.newbie.ioshotspot.intents")
 }
 
 @available(iOS 16.0, *)

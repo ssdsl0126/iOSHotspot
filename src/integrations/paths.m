@@ -36,49 +36,22 @@ static BOOL IHWritePathData(NSData *data, NSString *path, mode_t mode, NSError *
     unlink(temporary.fileSystemRepresentation);
     return IHPathError(error, @"项目文件原子写入失败，原文件已保留。");
 }
-// 旧路径仅用于一次性迁移；核对副本后才删除旧文件，不迁移旧会话授权。
-static BOOL IHMigrateFile(NSString *source, NSString *destination, NSError **error) {
-    struct stat info;
-    if (lstat(source.fileSystemRepresentation, &info)) return errno == ENOENT ? YES : IHPathError(error, @"无法读取旧项目文件信息。");
-    if (!S_ISREG(info.st_mode) || info.st_uid != geteuid() || info.st_nlink != 1 || info.st_size > 32 * 1024 * 1024) return IHPathError(error, @"旧项目文件类型、所有者或大小异常，未迁移。");
-    NSData *data = [NSData dataWithContentsOfFile:source options:NSDataReadingUncached error:error]; if (!data) return NO;
-    if (lstat(destination.fileSystemRepresentation, &info) == 0) {
-        if (!S_ISREG(info.st_mode) || info.st_uid != geteuid() || info.st_nlink != 1 || ![[NSData dataWithContentsOfFile:destination] isEqual:data]) return IHPathError(error, @"新旧项目文件冲突，已保留两份文件并停止迁移。");
-    } else {
-        if (errno != ENOENT || !IHWritePathData(data, destination, 0600, error)) return NO;
-    }
-    if (![[NSData dataWithContentsOfFile:destination] isEqual:data]) return IHPathError(error, @"项目迁移副本核对失败，旧文件已保留。");
-    if (unlink(source.fileSystemRepresentation)) return IHPathError(error, @"副本已核对，但无法清理旧文件。");
-    return YES;
-}
 static BOOL IHPreparePaths(NSError **error) {
+    // 新命名空间独立保存配置和会话，不读取、迁移或清理旧目录。
     if (!IHPrepareDirectory(IHDataDirectory, 0700, error) || !IHPrepareDirectory(IHRuntimeDirectory, 0755, error) || !IHPrepareDirectory(IHLogDirectory, 0700, error)) return NO;
-    NSString *legacy = @"/var/mobile/Library/iOSHotspot";
-    for (NSString *name in @[@"store.json", @"network-journal.json", @"vpn-native-journal.json"])
-        if (!IHMigrateFile([legacy stringByAppendingPathComponent:name], [IHDataDirectory stringByAppendingPathComponent:name], error)) return NO;
-    if (!IHMigrateFile([legacy stringByAppendingPathComponent:@"service.log"], IHServiceLogPath, error)) return NO;
     int fd = open(IHServiceLogPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return IHPathError(error, @"无法创建服务日志。");
     BOOL okay = fchmod(fd, 0600) == 0; close(fd); if (!okay) return IHPathError(error, @"无法设置日志权限。");
     return YES;
 }
 static BOOL IHInstallLaunchDaemon(NSError **error) {
-    NSString *path = IHJailbreakPath(@"/Library/LaunchDaemons/com.ssdsl.ioshotspot.plist");
+    NSString *path = IHJailbreakPath(@"/Library/LaunchDaemons/com.newbie.ioshotspot.plist");
     NSMutableDictionary *value = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy];
     if (!value) return IHPathError(error, @"无法读取服务模板。");
     value[@"ProgramArguments"] = @[IHJailbreakPath(@"/usr/libexec/ioshotspotd")];
     value[@"StandardOutPath"] = IHServiceLogPath; value[@"StandardErrorPath"] = IHServiceLogPath;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     return data && IHWritePathData(data, path, 0644, error);
-}
-static void IHCleanupLegacyPaths(void) {
-    // 仅清理旧版本项目文件；旧运行时授权绝不迁入新目录。
-    NSString *legacy = @"/var/mobile/Library/iOSHotspot";
-    for (NSString *name in @[@"source-runtime.json", @"vpn-native-session.json", @"vpn-native-state.json"])
-        unlink([legacy stringByAppendingPathComponent:name].fileSystemRepresentation);
-    for (NSString *path in @[@"/var/run/ioshotspot.sock", @"/var/run/ioshotspot-source-hook.json", @"/var/run/ioshotspot-source-usb-hook.json", @"/var/run/ioshotspot-named16-misd.json", @"/var/run/ioshotspot-ipv6-hook.json"])
-        unlink(path.fileSystemRepresentation);
-    rmdir(legacy.fileSystemRepresentation);
 }
 static BOOL IHHookLoaded(NSString *path, const char *process) {
     struct stat info;
@@ -130,7 +103,6 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (IHPreparePaths(&error) && IHInstallLaunchDaemon(&error)) return 0;
         fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1;
     }
-    if (argc == 2 && !strcmp(argv[1], "cleanup-legacy")) { IHCleanupLegacyPaths(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "verify-hooks")) return IHVerifyHooks() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-service")) return IHVerifyService() ? 0 : 1;
     return 2;

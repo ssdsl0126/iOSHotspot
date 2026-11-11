@@ -9,8 +9,8 @@
 static NSString *const IH16Backend=@"named-client-kernel-v1";
 static NSString *const IH16Helper=@"ioshotspot-vpn16";
 static NSString *const IH16ControlKey=@"State:/iOSHotspot/Named16Control";
-static const char *IH16ReadyNotification="com.ssdsl.ioshotspot.legacy-ready";
-static const char *IH16StartNotification="com.ssdsl.ioshotspot.legacy-start";
+static const char *IH16ReadyNotification="com.newbie.ioshotspot.legacy-ready";
+static const char *IH16StartNotification="com.newbie.ioshotspot.legacy-start";
 
 // USB接口由驱动身份确认，不按enN编号或普通NCM通道猜测。
 static BOOL IH16USBPort(NSString *name){

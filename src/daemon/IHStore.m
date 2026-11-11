@@ -7,7 +7,7 @@
 
 static const NSTimeInterval IHRetention = 30.0 * 24.0 * 60.0 * 60.0;
 static const NSTimeInterval IHBucketSeconds = 60.0;
-static NSString *const IHErrorDomain = @"com.ssdsl.ioshotspot.store";
+static NSString *const IHErrorDomain = @"com.newbie.ioshotspot.store";
 
 static NSError *IHError(NSInteger code, NSString *text) {
     return [NSError errorWithDomain:IHErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey:text}];

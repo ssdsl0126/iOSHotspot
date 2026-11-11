@@ -194,7 +194,7 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
     else dispatch_sync(self.queue, block);
 }
 - (NSError *)failure:(NSString *)message code:(NSInteger)code {
-    return [NSError errorWithDomain:@"com.ssdsl.ioshotspot.clients" code:code userInfo:@{NSLocalizedDescriptionKey:message}];
+    return [NSError errorWithDomain:@"com.newbie.ioshotspot.clients" code:code userInfo:@{NSLocalizedDescriptionKey:message}];
 }
 - (void)announceIfNeeded:(BOOL)urgent at:(NSDate *)date {
     if (!urgent && self.lastAnnouncement && [date timeIntervalSinceDate:self.lastAnnouncement] < 1) return;

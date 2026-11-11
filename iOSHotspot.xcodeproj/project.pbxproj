@@ -1162,7 +1162,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot;
 				PRODUCT_NAME = iOSHotspot;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1249,7 +1249,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot.cc;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot.cc;
 				PRODUCT_NAME = iOSHotspotCC;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1282,7 +1282,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot.cc;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot.cc;
 				PRODUCT_NAME = iOSHotspotCC;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1386,7 +1386,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot;
 				PRODUCT_NAME = iOSHotspot;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1584,7 +1584,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot.preferences;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot.preferences;
 				PRODUCT_NAME = iOSHotspotPrefs;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1633,7 +1633,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ssdsl.ioshotspot.preferences;
+				PRODUCT_BUNDLE_IDENTIFIER = com.newbie.ioshotspot.preferences;
 				PRODUCT_NAME = iOSHotspotPrefs;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

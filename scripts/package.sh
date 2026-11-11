@@ -29,7 +29,7 @@ for library in iOSHotspotSource iOSHotspotNamed16Misd iOSHotspotNamed16Provider;
  cp "src/tweak/$filter.plist" "$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/$library.plist"
  "$SIGNER" -S "$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/$library.dylib"
 done
-cp packaging/daemon.plist "$STAGE/var/jb/Library/LaunchDaemons/com.ssdsl.ioshotspot.plist"
+cp packaging/daemon.plist "$STAGE/var/jb/Library/LaunchDaemons/com.newbie.ioshotspot.plist"
 cp packaging/entry.plist "$STAGE/var/jb/Library/PreferenceLoader/Preferences/iOSHotspot.plist"
 for bundle in "$STAGE/var/jb/Library/ControlCenter/Bundles/iOSHotspotCC.bundle" "$STAGE/var/jb/Library/PreferenceBundles/iOSHotspotPrefs.bundle"; do
  cp packaging/icons/SettingsIcon*.png "$bundle/"
@@ -50,6 +50,6 @@ done
 mkdir -p "$STAGE/DEBIAN"
 cp packaging/{control,preinst,postinst,prerm} "$STAGE/DEBIAN/"
 chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm}
-PACKAGE="$OUTPUT/com.ssdsl.ioshotspot_${VERSION}_iphoneos-arm64.deb"
+PACKAGE="$OUTPUT/com.newbie.ioshotspot_${VERSION}_iphoneos-arm64.deb"
 dpkg-deb --root-owner-group -b "$STAGE" "$PACKAGE"
 shasum -a 256 "$PACKAGE"

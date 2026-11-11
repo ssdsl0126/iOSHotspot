@@ -105,7 +105,7 @@
       "settings": {
         "base": {
           "PRODUCT_NAME": "iOSHotspot",
-          "PRODUCT_BUNDLE_IDENTIFIER": "com.ssdsl.ioshotspot",
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.newbie.ioshotspot",
           "INFOPLIST_FILE": "packaging/app-Info.plist",
           "TARGETED_DEVICE_FAMILY": "1,2"
         }
@@ -236,7 +236,7 @@
             "arm64e"
           ],
           "PRODUCT_NAME": "iOSHotspotCC",
-          "PRODUCT_BUNDLE_IDENTIFIER": "com.ssdsl.ioshotspot.cc",
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.newbie.ioshotspot.cc",
           "INFOPLIST_FILE": "packaging/cc-Info.plist",
           "WRAPPER_EXTENSION": "bundle",
           "MACH_O_TYPE": "mh_dylib",
@@ -278,7 +278,7 @@
             "arm64e"
           ],
           "PRODUCT_NAME": "iOSHotspotPrefs",
-          "PRODUCT_BUNDLE_IDENTIFIER": "com.ssdsl.ioshotspot.preferences",
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.newbie.ioshotspot.preferences",
           "INFOPLIST_FILE": "packaging/prefs-Info.plist",
           "WRAPPER_EXTENSION": "bundle",
           "MACH_O_TYPE": "mh_dylib",

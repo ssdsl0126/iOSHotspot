@@ -311,7 +311,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   BOOL started=[source isEqual:@"vpn"]?[_nativeVPN start:&error]:[_network setHotspot:YES error:&error];if(!started)return [self failure:error.localizedDescription];[self record:@"startRequested" details:@{@"source":source}];[self event];return [self status];
 }
 
-- (void)announce {notify_post("com.ssdsl.ioshotspot.changed");}
+- (void)announce {notify_post("com.newbie.ioshotspot.changed");}
 - (void)record:(NSString*)type details:(NSDictionary*)details {[_store appendEvent:type details:details at:NSDate.date];[_store save];[self scheduleExpiry];[self announce];}
 - (NSString*)metricInterface {
  NSDictionary *counters=[_network interfaceCounters];

@@ -19,9 +19,9 @@
     self = [super init];
     if (self) {
         _notificationToken = -1;
-        _requestQueue = dispatch_queue_create("com.ssdsl.ioshotspot.cc.ipc", DISPATCH_QUEUE_SERIAL);
+        _requestQueue = dispatch_queue_create("com.newbie.ioshotspot.cc.ipc", DISPATCH_QUEUE_SERIAL);
         __weak IHControlModule *weakSelf = self;
-        int result = notify_register_dispatch("com.ssdsl.ioshotspot.changed", &_notificationToken, dispatch_get_main_queue(), ^(int token) {
+        int result = notify_register_dispatch("com.newbie.ioshotspot.changed", &_notificationToken, dispatch_get_main_queue(), ^(int token) {
             [weakSelf reloadActualState];
         });
         if (result != NOTIFY_STATUS_OK) _notificationToken = -1;

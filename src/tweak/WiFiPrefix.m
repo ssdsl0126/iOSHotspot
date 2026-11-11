@@ -189,7 +189,7 @@ BOOL IHWiFiPrefixIsReady(void){return ready;}
 static BOOL argumentMatches(Method method,unsigned index,const char *allowed){char *type=method_copyArgumentType(method,index);BOOL match=type&&strchr(allowed,*type);free(type);return match;}
 BOOL IHWiFiPrefixInstall(void){
  if(ready)return YES;
- stateLock=[NSObject new];monitorQueue=dispatch_queue_create("com.ssdsl.ioshotspot.wifi-prefix",DISPATCH_QUEUE_SERIAL);captures=[NSMutableArray new];groups=[NSMutableDictionary new];
+ stateLock=[NSObject new];monitorQueue=dispatch_queue_create("com.newbie.ioshotspot.wifi-prefix",DISPATCH_QUEUE_SERIAL);captures=[NSMutableArray new];groups=[NSMutableDictionary new];
  void *library=dlopen("/usr/lib/libpcap.A.dylib",RTLD_NOW);void (*hook)(Class,SEL,IMP,IMP*)=dlsym(RTLD_DEFAULT,"MSHookMessageEx");Class cls=objc_getClass("misCTClientSharedInstance");
  struct{const char *name;void **target;} symbols[]={
   {"pcap_open_live",(void**)&pcapOpen},{"pcap_compile",(void**)&pcapCompile},{"pcap_setfilter",(void**)&pcapFilter},{"pcap_freecode",(void**)&pcapFree},{"pcap_setnonblock",(void**)&pcapNonblock},{"pcap_datalink",(void**)&pcapDatalink},{"pcap_get_selectable_fd",(void**)&pcapDescriptor},{"pcap_next_ex",(void**)&pcapNext},{"pcap_close",(void**)&pcapClose}};

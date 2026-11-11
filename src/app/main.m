@@ -87,8 +87,8 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
         store.compatibility = @{};
         store.notificationToken = -1;
         [IHHotspotCompatibility shared];
-        store.queue = dispatch_queue_create("com.ssdsl.ioshotspot.app.ipc", DISPATCH_QUEUE_SERIAL);
-        store.compatibilityQueue = dispatch_queue_create("com.ssdsl.ioshotspot.app.compatibility", DISPATCH_QUEUE_SERIAL);
+        store.queue = dispatch_queue_create("com.newbie.ioshotspot.app.ipc", DISPATCH_QUEUE_SERIAL);
+        store.compatibilityQueue = dispatch_queue_create("com.newbie.ioshotspot.app.compatibility", DISPATCH_QUEUE_SERIAL);
     });
     return store;
 }
@@ -128,7 +128,7 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
     [self deactivate];
     [self expireHotspotTransition];
     __weak IHStore *weak = self;
-    if (notify_register_dispatch("com.ssdsl.ioshotspot.changed", &_notificationToken, dispatch_get_main_queue(), ^(int token) { [weak refresh]; }) != NOTIFY_STATUS_OK) self.notificationToken = -1;
+    if (notify_register_dispatch("com.newbie.ioshotspot.changed", &_notificationToken, dispatch_get_main_queue(), ^(int token) { [weak refresh]; }) != NOTIFY_STATUS_OK) self.notificationToken = -1;
     [self refresh];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:2.0 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
     self.timer.tolerance = 0.5;

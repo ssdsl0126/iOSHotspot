@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 case ${1:-configure} in configure) ;; *) exit 0 ;; esac
-package=com.ssdsl.ioshotspot
+package=com.newbie.ioshotspot
 stage='定位安装助手'
 temporary=
 trap 'result=$?; if [ -n "$temporary" ]; then rm -f "$temporary"; fi; if [ "$result" -ne 0 ]; then printf "iOSHotspot：安装未完成（%s），请保留上方错误日志。\n" "$stage" >&2; fi' 0
@@ -31,14 +31,13 @@ for domain in system user/foreground user/501 gui/501; do
   launchctl bootout "$domain/$package"
  fi
 done
-stage='准备 libroot 目录与迁移数据'
+stage='准备 libroot 目录'
 "$helper" prepare
-"$helper" cleanup-legacy
-plist=$(bootstrap_path /Library/LaunchDaemons/com.ssdsl.ioshotspot.plist)
+plist=$(bootstrap_path /Library/LaunchDaemons/com.newbie.ioshotspot.plist)
 if [ "$roothide" = true ]; then
  stage='准备 RootHide launchd 路径'
  program=$(native_path /usr/libexec/ioshotspotd)
- log=$(native_path /var/log/ioshotspot/service.log)
+ log=$(native_path /var/log/com.newbie.ioshotspot/service.log)
  # 助手已写入原生路径。RootHide launchctl 遇到 __Patched 会先转回逻辑根，
  # 再转换一次；否则首次安装会把随机根前缀重复加到程序和日志路径。
  # 这里只生成本项目固定 launchd 配置，不改核心程序或第三方 plist。
@@ -47,7 +46,7 @@ if [ "$roothide" = true ]; then
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
- <key>Label</key><string>com.ssdsl.ioshotspot</string>
+ <key>Label</key><string>com.newbie.ioshotspot</string>
  <key>ProgramArguments</key><array><string>$(xml_text "$program")</string></array>
  <key>StandardOutPath</key><string>$(xml_text "$log")</string>
  <key>StandardErrorPath</key><string>$(xml_text "$log")</string>
@@ -63,11 +62,7 @@ PLIST
  mv -f "$temporary" "$plist"
  temporary=
 fi
-stage='清理旧模块与注册应用'
-legacy_helper=$(bootstrap_path /usr/libexec/ioshotspot-vpn)
-legacy_library=$(bootstrap_path /Library/MobileSubstrate/DynamicLibraries/iOSHotspotIPv6.dylib)
-legacy_filter=$(bootstrap_path /Library/MobileSubstrate/DynamicLibraries/iOSHotspotIPv6.plist)
-rm -f "$legacy_helper" "$legacy_library" "$legacy_filter"
+stage='注册应用'
 app=$(bootstrap_path /Applications/iOSHotspot.app)
 uicache -p "$app"
 reload_service() {
@@ -92,7 +87,6 @@ stage='启动项目后台'
 launchctl bootstrap system "$plist"
 stage='核对后台通信'
 "$helper" verify-service
-"$helper" cleanup-legacy
 killall -TERM iOSHotspot Preferences 2>/dev/null || true
 # 仍使用正常注销刷新控制中心，不发送旧的 ReloadProviders 通知。
 if dpkg-query -W -f='${Status}' com.opa334.ccsupport 2>/dev/null | grep -q 'install ok installed'; then

@@ -216,7 +216,7 @@ int main(int argc,char **argv){@autoreleasepool{
  // close-on-exec启动可能关闭标准输出；先补齐，避免后续子进程管道重用1/2后被关闭。
  for(int fd=0;fd<3;fd++){if(fcntl(fd,F_GETFD)<0){int opened=open("/dev/null",fd==0?O_RDONLY:O_WRONLY);if(opened<0)return 5;if(opened!=fd){if(dup2(opened,fd)<0){close(opened);return 5;}close(opened);}}fcntl(fd,F_SETFD,0);}
  session=IHNativeReadJSON(IHNativeSessionPath);if(![session[@"backend"] isEqual:IH16Backend]||![session[@"nonce"] isEqual:@(argv[1])]||!IHNativeProcess([session[@"parentPID"] intValue],"ioshotspotd")||!ownerValid())return 3;ipv6Aliases=[NSMutableArray new];
- radio=[[IHNetwork alloc]initForHotspotControl];ended=dispatch_semaphore_create(0);readinessWake=dispatch_semaphore_create(0);watchQueue=dispatch_queue_create("com.ssdsl.ioshotspot.named16.watch",DISPATCH_QUEUE_SERIAL);
+ radio=[[IHNetwork alloc]initForHotspotControl];ended=dispatch_semaphore_create(0);readinessWake=dispatch_semaphore_create(0);watchQueue=dispatch_queue_create("com.newbie.ioshotspot.named16.watch",DISPATCH_QUEUE_SERIAL);
  signal(SIGPIPE,SIG_IGN);signal(SIGTERM,SIG_IGN);signal(SIGINT,SIG_IGN);
  termSource=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGTERM,0,watchQueue);dispatch_source_set_event_handler(termSource,^{requestStop(nil);});dispatch_resume(termSource);
  intSource=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGINT,0,watchQueue);dispatch_source_set_event_handler(intSource,^{requestStop(nil);});dispatch_resume(intSource);

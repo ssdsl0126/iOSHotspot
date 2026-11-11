@@ -34,7 +34,7 @@ static BOOL IHPreferencesSupported(void) {
         _actualStatus = @{};
         _compatibilityState = @{};
         [IHHotspotCompatibility shared];
-        _requestQueue = dispatch_queue_create("com.ssdsl.ioshotspot.preferences.ipc", DISPATCH_QUEUE_SERIAL);
+        _requestQueue = dispatch_queue_create("com.newbie.ioshotspot.preferences.ipc", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -99,7 +99,7 @@ static BOOL IHPreferencesSupported(void) {
     __weak IHRootController *weakSelf = self;
     if (self.notificationToken < 0) {
         int token = -1;
-        int result = notify_register_dispatch("com.ssdsl.ioshotspot.changed", &token, dispatch_get_main_queue(), ^(int unused) {
+        int result = notify_register_dispatch("com.newbie.ioshotspot.changed", &token, dispatch_get_main_queue(), ^(int unused) {
             IHRootController *controller = weakSelf;
             if (controller.visible) [controller reloadActualStatus];
         });
