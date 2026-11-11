@@ -37,6 +37,7 @@
 		00FBEAD9B1E3DE174D84BAC8 /* qrcodegen.c in Sources */ = {isa = PBXBuildFile; fileRef = 0924F1EC949211C7B6CA6AAF /* qrcodegen.c */; };
 		0E96244227442DCEDFA8CB59 /* AppIcon76x76@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = 375757BBA3AC93A3F95C0753 /* AppIcon76x76@2x.png */; };
 		1100D99F28701ACDEFEAFEFF /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 5CF70DDCE91C615A8EECC58B /* main.m */; };
+		114A2A4E1F16CF32C72BA1A5 /* IHHotspotCompatibility.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EBD94C50B1F820606BD116A /* IHHotspotCompatibility.m */; };
 		18412230EB882053AB6944E9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 985355874921CEC71A511A96 /* Foundation.framework */; };
 		187462E586D345915FDBE1F5 /* Named16Misd.m in Sources */ = {isa = PBXBuildFile; fileRef = FA5CA2FED9A33A4EAD110FAD /* Named16Misd.m */; };
 		1BB78CF9F6854139B756F5F0 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 985355874921CEC71A511A96 /* Foundation.framework */; };
@@ -90,6 +91,7 @@
 		D9561155F0C762EF31340B05 /* libroot_dyn.a in Frameworks */ = {isa = PBXBuildFile; fileRef = EA3D63F4BDB07AE4A3BCAF98 /* libroot_dyn.a */; };
 		DFD3175FD7E9584FA67D66F6 /* IHQRCode.m in Sources */ = {isa = PBXBuildFile; fileRef = FA435407E382F2C51D814991 /* IHQRCode.m */; };
 		DFE2070F7E711C2E4635B57C /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = CFE74F716D77D0998AFD96B0 /* AppIcon60x60@3x.png */; };
+		E08C660F0E2B9B763EF1D581 /* IHHotspotCompatibility.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EBD94C50B1F820606BD116A /* IHHotspotCompatibility.m */; };
 		E876ACA44377D557993DD887 /* paths.m in Sources */ = {isa = PBXBuildFile; fileRef = 99803ACFACBD362EB5B136C7 /* paths.m */; };
 		F0D5A72E4FD8C89324F883A8 /* IHStore.m in Sources */ = {isa = PBXBuildFile; fileRef = CF971720F2880D549E82FCA0 /* IHStore.m */; };
 		F40935183C6A6E656D529959 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 789F447D3A625BA0D5FA5D29 /* main.m */; };
@@ -281,6 +283,7 @@
 		5AF30D1FFD1CDFFDC0A0F2D8 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		5CE56EEA64FAF60EA67A2B99 /* IHProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IHProtocol.m; sourceTree = "<group>"; };
 		5CF70DDCE91C615A8EECC58B /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		5EBD94C50B1F820606BD116A /* IHHotspotCompatibility.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IHHotspotCompatibility.m; sourceTree = "<group>"; };
 		76684DA3705B49280CF1D6E0 /* native-vpn16.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "native-vpn16.m"; sourceTree = "<group>"; };
 		789F447D3A625BA0D5FA5D29 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
 		837C9FA1D868029991EE8E9D /* WiFiPrefix.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WiFiPrefix.m; sourceTree = "<group>"; };
@@ -442,6 +445,7 @@
 		2B203B74E389D713562B032A /* common */ = {
 			isa = PBXGroup;
 			children = (
+				5EBD94C50B1F820606BD116A /* IHHotspotCompatibility.m */,
 				5CE56EEA64FAF60EA67A2B99 /* IHProtocol.m */,
 			);
 			path = common;
@@ -947,6 +951,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E08C660F0E2B9B763EF1D581 /* IHHotspotCompatibility.m in Sources */,
 				CEC2C45387270AC47F6E562C /* IHProtocol.m in Sources */,
 				DFD3175FD7E9584FA67D66F6 /* IHQRCode.m in Sources */,
 				F40935183C6A6E656D529959 /* main.m in Sources */,
@@ -975,6 +980,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				114A2A4E1F16CF32C72BA1A5 /* IHHotspotCompatibility.m in Sources */,
 				6045FE69271718588BAE0872 /* IHProtocol.m in Sources */,
 				2194EC03EAA67BA3C0EFB03E /* IHRootController.m in Sources */,
 			);
@@ -1426,7 +1432,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 41;
+				CURRENT_PROJECT_VERSION = 42;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1442,7 +1448,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.41\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.42\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1463,7 +1469,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.41;
+				MARKETING_VERSION = 0.2.42;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
@@ -1762,7 +1768,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 41;
+				CURRENT_PROJECT_VERSION = 42;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1779,7 +1785,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.41\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.42\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1800,7 +1806,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.41;
+				MARKETING_VERSION = 0.2.42;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
