@@ -1432,7 +1432,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 45;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1448,7 +1448,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.44\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.45\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1469,7 +1469,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.44;
+				MARKETING_VERSION = 0.2.45;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
@@ -1768,7 +1768,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 44;
+				CURRENT_PROJECT_VERSION = 45;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1785,7 +1785,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.44\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.45\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1806,7 +1806,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.44;
+				MARKETING_VERSION = 0.2.45;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
