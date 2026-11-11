@@ -1,6 +1,6 @@
 Package: com.ssdsl.ioshotspot
 Name: iOSHotspot
-Version: 0.2.43
+Version: 0.2.44
 Architecture: iphoneos-arm64
 Description: Native hotspot controls, local statistics and automatic rules.
 Maintainer: iOSHotspot Local Development
