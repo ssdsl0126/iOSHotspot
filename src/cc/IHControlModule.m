@@ -2,7 +2,6 @@
 #import <ControlCenterUIKit/CCUIToggleModule.h>
 #import <notify.h>
 #import "../common/IHProtocol.h"
-#import "IHActivatorBridge.h"
 #import "IHControlAction.h"
 
 // 此 bundle 由 CCSupport 按需加载，不注入额外的 SpringBoard tweak。
@@ -19,7 +18,6 @@
 - (instancetype)init {
     self = [super init];
     if (self) {
-        [[IHActivatorBridge sharedBridge] registerIfSupported];
         _notificationToken = -1;
         _requestQueue = dispatch_queue_create("com.ssdsl.ioshotspot.cc.ipc", DISPATCH_QUEUE_SERIAL);
         __weak IHControlModule *weakSelf = self;

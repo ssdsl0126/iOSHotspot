@@ -4,7 +4,6 @@
 #include <math.h>
 #include <notify.h>
 #import "../common/IHProtocol.h"
-#import "../common/IHHotspotCompatibility.h"
 #import "../common/IHTimeouts.h"
 
 static NSString *const IHStateChanged = @"IHStateChanged";
@@ -54,7 +53,6 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
 
 @interface IHStore : NSObject
 @property(nonatomic, strong) NSDictionary *status;
-@property(nonatomic, strong) NSDictionary *compatibility;
 @property(nonatomic, copy) NSString *errorText;
 @property(nonatomic) BOOL connected;
 @property(nonatomic) BOOL reading;
@@ -65,11 +63,9 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
 @property(nonatomic) NSUInteger operationSerial;
 @property(nonatomic) BOOL reconciling;
 @property(nonatomic, copy) dispatch_block_t pendingCommand;
-@property(nonatomic) BOOL compatibilityBusy;
 @property(nonatomic) int notificationToken;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic, strong) dispatch_queue_t queue;
-@property(nonatomic, strong) dispatch_queue_t compatibilityQueue;
 + (instancetype)shared;
 - (void)refresh;
 - (void)activate;
@@ -84,11 +80,8 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
     dispatch_once(&once, ^{
         store = [IHStore new];
         store.status = @{};
-        store.compatibility = @{};
         store.notificationToken = -1;
-        [IHHotspotCompatibility shared];
         store.queue = dispatch_queue_create("com.ssdsl.ioshotspot.app.ipc", DISPATCH_QUEUE_SERIAL);
-        store.compatibilityQueue = dispatch_queue_create("com.ssdsl.ioshotspot.app.compatibility", DISPATCH_QUEUE_SERIAL);
     });
     return store;
 }
@@ -97,7 +90,6 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
 }
 - (void)refresh {
     [self expireHotspotTransition];
-    [self refreshCompatibility];
     if (self.reading || self.commandInFlight) { self.refreshPending = YES; return; }
     self.refreshPending = NO;
     self.reading = YES;
@@ -162,32 +154,6 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
     self.connected = NO; self.reconciling = YES;
     self.errorText = @"操作等待超时，尚未确认最终热点状态，请重新读取。";
     [self publish];
-}
-- (void)queryCompatibility:(NSNumber *)enabled presenter:(UIViewController *)presenter {
-    if (self.compatibilityBusy) return;
-    self.compatibilityBusy = YES;
-    __block BOOL completed = NO;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (completed) return;
-        // 不尝试强行终止系统调用；保持单次在途查询，热点IPC仍可独立工作。
-        self.compatibility = @{@"available": @NO, @"error": @"系统兼容性设置响应超时。"};
-        [self publish];
-    });
-    dispatch_async(self.compatibilityQueue, ^{
-        NSError *error = nil;
-        NSDictionary *actual = enabled ? [IHHotspotCompatibility.shared setEnabled:enabled.boolValue error:&error] : IHHotspotCompatibility.shared.state;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completed = YES; self.compatibilityBusy = NO;
-            self.compatibility = actual ?: @{@"available": @NO, @"error": error.localizedDescription ?: @"无法读取兼容性设置。"};
-            if (enabled && !actual) IHAlert(presenter, @"设置未完成", error.localizedDescription ?: @"无法更改系统兼容性设置。");
-            [self publish];
-        });
-    });
-}
-- (void)refreshCompatibility { [self queryCompatibility:nil presenter:nil]; }
-- (void)setCompatibility:(BOOL)enabled presenter:(UIViewController *)presenter {
-    if (self.commandInFlight || self.hotspotTarget || self.compatibilityBusy) return;
-    [self queryCompatibility:@(enabled) presenter:presenter];
 }
 - (void)send:(NSDictionary *)request presenter:(UIViewController *)presenter completion:(void (^)(NSDictionary *))completion {
     [self expireHotspotTransition];
@@ -301,11 +267,6 @@ typedef NS_ENUM(NSInteger, IHPage) {
 - (NSDictionary *)toggleRow:(NSString *)title value:(BOOL)value action:(NSString *)action {
     return @{@"title": title, @"switch": @(value), @"action": action};
 }
-- (NSDictionary *)compatibilityRow {
-    NSDictionary *state = IHStore.shared.compatibility;
-    if (![state[@"available"] boolValue]) return [self row:@"最大兼容性" value:IHText(state[@"error"]).length ? state[@"error"] : @"正在读取…" action:nil];
-    return [self toggleRow:@"最大兼容性" value:[state[@"enabled"] boolValue] action:@"compatibility"];
-}
 - (NSDictionary *)trafficRow:(NSString *)title prefix:(NSString *)prefix status:(NSDictionary *)status {
     return [self row:title value:[NSString stringWithFormat:@"↓ %@    ↑ %@", IHBytes(status[[prefix stringByAppendingString:@"Rx"]]), IHBytes(status[[prefix stringByAppendingString:@"Tx"]])] action:nil];
 }
@@ -373,7 +334,6 @@ typedef NS_ENUM(NSInteger, IHPage) {
         add(@"热点信息", @[
             [self row:@"网络名称" value:ssid.length ? ssid : @"无法读取" action:nil],
             [self row:@"Wi-Fi 密码" value:password.length ? password : @"无法读取" action:password.length ? @"copyPassword" : nil],
-            [self compatibilityRow]
         ], @"点击密码即可复制到本机剪贴板。网络名称与密码来自手机当前真实配置。");
         if (ssid.length && password.length) {
             [self updateQRForSSID:ssid password:password];
@@ -438,7 +398,7 @@ typedef NS_ENUM(NSInteger, IHPage) {
             [self row:@"复制切换 URL" value:@"ios-hotspot://toggle" action:@"copyToggle"]
         ], @"在快捷指令中添加“URL”和“打开 URL”操作，填入以上地址。运行时应用将请求后台服务执行，并显示真实结果。");
         add(@"主屏幕快捷操作", @[[self row:@"长按 iOSHotspot 图标" value:@"可选择开启、关闭或切换热点。" action:nil]], @"安装完成并刷新主屏幕图标后可用。所有入口共用后台服务的权限、来源检查和自动规则。");
-        add(@"控制中心与 Activator", @[[self row:@"可选扩展" value:@"控制中心模块需 CCSupport，适用 iOS 15–17；Activator 动作需另行安装 Activator。" action:nil]], @"是否安装及能否使用以设备上的实际扩展和后台服务状态为准。");
+        add(@"控制中心", @[[self row:@"可选扩展" value:@"控制中心模块需安装支持当前系统的 CCSupport。" action:nil]], @"是否安装及能否使用以设备上的实际扩展和后台服务状态为准。");
     }
     self.sections = sections; self.headers = headers; self.footers = footers;
     [self.tableView reloadData];
@@ -506,7 +466,6 @@ typedef NS_ENUM(NSInteger, IHPage) {
         toggle.accessibilityIdentifier = row[@"action"];
         toggle.enabled = IHStore.shared.connected && !IHStore.shared.commandInFlight && !IHStore.shared.hotspotTarget;
         if ([row[@"disabled"] boolValue]) toggle.enabled = NO;
-        if ([row[@"action"] isEqual:@"compatibility"] && IHStore.shared.compatibilityBusy) toggle.enabled = NO;
         [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         if ([row[@"action"] isEqual:@"hotspot"] && IHStore.shared.hotspotTarget) {
@@ -527,10 +486,6 @@ typedef NS_ENUM(NSInteger, IHPage) {
     NSString *action = toggle.accessibilityIdentifier;
     if ([action isEqual:@"autoVPN"]) {
         [self setConfigKey:@"autoVPN" value:@(toggle.on)];
-        return;
-    }
-    if ([action isEqual:@"compatibility"]) {
-        [IHStore.shared setCompatibility:toggle.on presenter:self];
         return;
     }
     if ([action isEqual:@"vpnIPv6"]) {

@@ -3,7 +3,6 @@
 #import <Preferences/PSSpecifier.h>
 #import <notify.h>
 #import "../common/IHProtocol.h"
-#import "../common/IHHotspotCompatibility.h"
 
 static BOOL IHPreferencesSupported(void) {
     return NSClassFromString(@"PSSpecifier") != Nil;
@@ -11,11 +10,10 @@ static BOOL IHPreferencesSupported(void) {
 
 @interface IHRootController : PSListController
 @property(nonatomic, strong) NSDictionary *actualStatus;
+@property(nonatomic, strong) NSMutableArray *cachedSpecifiers;
 @property(nonatomic, copy) NSString *statusError;
 @property(nonatomic, strong) dispatch_queue_t requestQueue;
 @property(nonatomic, strong) PSSpecifier *enabledSpecifier;
-@property(nonatomic, strong) PSSpecifier *compatibilitySpecifier;
-@property(nonatomic, strong) NSDictionary *compatibilityState;
 @property(nonatomic, strong) PSSpecifier *vpnIPv6Specifier;
 @property(nonatomic, strong) PSSpecifier *autoVPNSpecifier;
 @property(nonatomic) BOOL reading;
@@ -31,8 +29,6 @@ static BOOL IHPreferencesSupported(void) {
     if (self) {
         _notificationToken = -1;
         _actualStatus = @{};
-        _compatibilityState = @{};
-        [IHHotspotCompatibility shared];
         _requestQueue = dispatch_queue_create("com.ssdsl.ioshotspot.preferences.ipc", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -42,7 +38,7 @@ static BOOL IHPreferencesSupported(void) {
 }
 - (NSMutableArray *)specifiers {
     if (!IHPreferencesSupported()) return [NSMutableArray new];
-    if (_specifiers) return _specifiers;
+    if (self.cachedSpecifiers) return self.cachedSpecifiers;
     self.title = @"iOSHotspot";
     NSMutableArray *rows = [NSMutableArray new];
     PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"热点管理"];
@@ -55,14 +51,6 @@ static BOOL IHPreferencesSupported(void) {
     [self.enabledSpecifier setProperty:@([self.actualStatus[@"ok"] boolValue] && !self.changing) forKey:@"enabled"];
     [rows addObject:self.enabledSpecifier];
     [rows addObject:[self button:@"打开 iOSHotspot" action:@selector(openApplication)]];
-    PSSpecifier *compatibilityGroup = [PSSpecifier groupSpecifierWithName:@"热点兼容性"];
-    NSString *compatibilityDescription = @"与系统个人热点保持同步。开启后使用 2.4 GHz；切换时客户端可能短暂断开。";
-    if (self.compatibilityState[@"error"]) compatibilityDescription = self.compatibilityState[@"error"];
-    [compatibilityGroup setProperty:compatibilityDescription forKey:@"footerText"];
-    [rows addObject:compatibilityGroup];
-    self.compatibilitySpecifier = [PSSpecifier preferenceSpecifierNamed:@"最大兼容性" target:self set:@selector(setCompatibility:specifier:) get:@selector(readCompatibility:) detail:Nil cell:PSSwitchCell edit:Nil];
-    [self.compatibilitySpecifier setProperty:@([self.compatibilityState[@"available"] boolValue] && !self.changing) forKey:@"enabled"];
-    [rows addObject:self.compatibilitySpecifier];
     PSSpecifier *vpnGroup = [PSSpecifier groupSpecifierWithName:@"VPN 共享"];
     [vpnGroup setProperty:@"自动来源按 VPN、Wi-Fi、蜂窝的优先级跟随已有连接，不主动连接 VPN。自动开启 VPN 仅用于固定 VPN 来源。IPv6 更改前请先关闭热点。" forKey:@"footerText"];
     [rows addObject:vpnGroup];
@@ -76,12 +64,17 @@ static BOOL IHPreferencesSupported(void) {
     [about setProperty:@"诊断在手机本地生成，仅复制到剪贴板，不会自动发送。停用会回滚项目所做的网络更改。" forKey:@"footerText"];
     [rows addObject:about];
     [rows addObject:[self button:@"复制诊断报告" action:@selector(copyReport)]];
-    _specifiers = rows;
-    return _specifiers;
+    self.cachedSpecifiers = rows;
+    return self.cachedSpecifiers;
+}
+- (void)reloadSpecifiers {
+    // 跟随系统列表刷新使项目缓存失效，不访问系统私有实例字段。
+    self.cachedSpecifiers = nil;
+    [super reloadSpecifiers];
 }
 - (PSSpecifier *)button:(NSString *)title action:(SEL)selector {
     PSSpecifier *specifier = [PSSpecifier preferenceSpecifierNamed:title target:self set:NULL get:NULL detail:Nil cell:PSButtonCell edit:Nil];
-    specifier->action = selector;
+    specifier.buttonAction = selector;
     return specifier;
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -115,12 +108,10 @@ static BOOL IHPreferencesSupported(void) {
     dispatch_async(self.requestQueue, ^{
         NSError *error = nil;
         NSDictionary *status = IHRequest(@{@"command": @"status"}, &error);
-        NSDictionary *compatibility = IHHotspotCompatibility.shared.state;
         dispatch_async(dispatch_get_main_queue(), ^{
             IHRootController *controller = weakSelf;
             if (!controller) return;
             controller.reading = NO;
-            controller.compatibilityState = compatibility;
             if ([status[@"ok"] boolValue]) {
                 controller.actualStatus = status;
                 controller.statusError = nil;
@@ -131,8 +122,6 @@ static BOOL IHPreferencesSupported(void) {
             [controller.enabledSpecifier setProperty:@([status[@"ok"] boolValue] && !controller.changing) forKey:@"enabled"];
             [controller.autoVPNSpecifier setProperty:@([status[@"ok"] boolValue] && ([status[@"vpnAutoConnect"][@"supported"] boolValue] || [status[@"config"][@"autoVPN"] boolValue]) && ![status[@"source"] isEqual:@"auto"] && !controller.changing) forKey:@"enabled"];
             [controller.vpnIPv6Specifier setProperty:@([status[@"ok"] boolValue] && !controller.changing) forKey:@"enabled"];
-            [controller.compatibilitySpecifier setProperty:@([compatibility[@"available"] boolValue] && !controller.changing) forKey:@"enabled"];
-            [controller.compatibilitySpecifier setProperty:compatibility[@"error"] ?: @"" forKey:@"footerText"];
             [controller reloadSpecifiers];
             if (controller.refreshPending) {
                 controller.refreshPending = NO;
@@ -151,9 +140,6 @@ static BOOL IHPreferencesSupported(void) {
 - (void)setProjectEnabled:(id)value specifier:(PSSpecifier *)specifier {
     [self sendRequest:@{@"command": [value boolValue] ? @"enable" : @"disable"} completion:nil];
 }
-- (id)readCompatibility:(PSSpecifier *)specifier {
-    return self.compatibilityState[@"enabled"];
-}
 - (id)readVPNIPv6:(PSSpecifier *)specifier {
     return self.actualStatus[@"config"][@"vpnIPv6"] ?: @NO;
 }
@@ -163,22 +149,6 @@ static BOOL IHPreferencesSupported(void) {
 }
 - (void)setVPNIPv6:(id)value specifier:(PSSpecifier *)specifier {
     [self sendRequest:@{@"command": @"configure", @"config": @{@"vpnIPv6": @([value boolValue])}} completion:nil];
-}
-- (void)setCompatibility:(id)value specifier:(PSSpecifier *)specifier {
-    if (self.changing) return;
-    self.changing = YES;
-    [self.compatibilitySpecifier setProperty:@NO forKey:@"enabled"];
-    [self reloadSpecifiers];
-    dispatch_async(self.requestQueue, ^{
-        NSError *error = nil;
-        NSDictionary *actual = [IHHotspotCompatibility.shared setEnabled:[value boolValue] error:&error];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.changing = NO;
-            if (actual) self.compatibilityState = actual;
-            else [self showError:error.localizedDescription ?: @"无法更改系统兼容性设置。"];
-            [self reloadActualStatus];
-        });
-    });
 }
 - (void)showError:(NSString *)message {
     if (self.presentedViewController) return;
