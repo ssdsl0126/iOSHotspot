@@ -111,8 +111,15 @@ static void readPackets(IHWiFiPrefixCapture *capture,IHWiFiPrefixOwner *expected
  }
 }}
 static NSArray<NSString*> *advertisedBridges(void){
- const char *path="/Library/Preferences/SystemConfiguration/com.apple.mis.rtadvd.conf";int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return nil;struct stat st;
- if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid||st.st_nlink!=1||st.st_size<1||st.st_size>32768){close(fd);return nil;}
+ const char *path="/Library/Preferences/SystemConfiguration/com.apple.mis.rtadvd.conf";
+ int fd=-1;struct stat st={0};
+ for(unsigned attempt=0;attempt<4;attempt++){
+  fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return nil;
+  int code=fstat(fd,&st);
+  if(!code&&S_ISREG(st.st_mode)&&!st.st_uid&&!st.st_nlink&&st.st_size>=1&&st.st_size<=32768&&attempt<3){close(fd);fd=-1;usleep(2000);continue;}
+  if(code||!S_ISREG(st.st_mode)||st.st_uid||st.st_nlink!=1||st.st_size<1||st.st_size>32768){close(fd);return nil;}
+  break;
+ }
  NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];size_t offset=0;
  while(offset<data.length){ssize_t n=read(fd,(char*)data.mutableBytes+offset,data.length-offset);if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);return nil;}offset+=(size_t)n;}close(fd);
  NSString *text=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];if(!text)return nil;NSMutableArray *names=[NSMutableArray new];

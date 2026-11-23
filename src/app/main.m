@@ -66,6 +66,8 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
 @property(nonatomic) BOOL reconciling;
 @property(nonatomic, copy) dispatch_block_t pendingCommand;
 @property(nonatomic) BOOL compatibilityBusy;
+@property(nonatomic, strong) NSNumber *pendingCompatibility;
+@property(nonatomic, weak) UIViewController *pendingCompatibilityPresenter;
 @property(nonatomic) int notificationToken;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic, strong) dispatch_queue_t queue;
@@ -180,13 +182,28 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
             completed = YES; self.compatibilityBusy = NO;
             self.compatibility = actual ?: @{@"available": @NO, @"error": error.localizedDescription ?: @"无法读取兼容性设置。"};
             if (enabled && !actual) IHAlert(presenter, @"设置未完成", error.localizedDescription ?: @"无法更改系统兼容性设置。");
+            if (self.pendingCompatibility && !self.commandInFlight && !self.hotspotTarget) {
+                NSNumber *next = self.pendingCompatibility;
+                UIViewController *nextPresenter = self.pendingCompatibilityPresenter;
+                self.pendingCompatibility = nil;
+                self.pendingCompatibilityPresenter = nil;
+                [self queryCompatibility:next presenter:nextPresenter];
+                return;
+            }
+            self.pendingCompatibility = nil;
+            self.pendingCompatibilityPresenter = nil;
             [self publish];
         });
     });
 }
 - (void)refreshCompatibility { [self queryCompatibility:nil presenter:nil]; }
 - (void)setCompatibility:(BOOL)enabled presenter:(UIViewController *)presenter {
-    if (self.commandInFlight || self.hotspotTarget || self.compatibilityBusy) return;
+    if (self.commandInFlight || self.hotspotTarget) return;
+    if (self.compatibilityBusy) {
+        self.pendingCompatibility = @(enabled);
+        self.pendingCompatibilityPresenter = presenter;
+        return;
+    }
     [self queryCompatibility:@(enabled) presenter:presenter];
 }
 - (void)send:(NSDictionary *)request presenter:(UIViewController *)presenter completion:(void (^)(NSDictionary *))completion {
@@ -203,8 +220,10 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
     NSUInteger serial = ++self.operationSerial;
     self.hotspotDeadline = IHMonotonicTime() + IHHotspotTransitionTimeout;
     NSString *command = request[@"command"];
-    if ([@[@"start", @"stop", @"toggle"] containsObject:command]) {
-        self.hotspotTarget = [command isEqual:@"toggle"] ? @(![self.status[@"hotspotOn"] boolValue]) : @([command isEqual:@"start"]);
+    if ([command isEqual:@"start"] || [command isEqual:@"stop"]) {
+        self.hotspotTarget = @([command isEqual:@"start"]);
+    } else if ([command isEqual:@"toggle"] && [self.status[@"hotspotOn"] isKindOfClass:NSNumber.class]) {
+        self.hotspotTarget = @(![self.status[@"hotspotOn"] boolValue]);
     }
     [self publish];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, IHHotspotTransitionTimeout * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -225,6 +244,13 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
                 if (!message.length) message = error.localizedDescription ?: @"后台服务未能完成操作。";
                 IHAlert(presenter, @"操作未完成", message);
             } else {
+                if ([command isEqual:@"toggle"]) {
+                    if ([response[@"toggledTo"] isKindOfClass:NSNumber.class]) {
+                        self.hotspotTarget = @([response[@"toggledTo"] boolValue]);
+                    } else if ([response[@"hotspotOn"] isKindOfClass:NSNumber.class] && !self.hotspotTarget) {
+                        self.hotspotTarget = @([response[@"hotspotOn"] boolValue]);
+                    }
+                }
                 // 立即使用刚返回的真实状态，避免等下一次轮询才更新开关。
                 if (response[@"hotspotOn"] && response[@"config"]) { self.status = response; self.connected = YES; self.errorText = nil; }
                 [self settleHotspotTransition];

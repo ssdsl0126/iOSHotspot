@@ -474,25 +474,34 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   if(_nativeVPN.busy||[[self effectiveSource] isEqual:@"vpn"]){if(![_nativeVPN stop:&error])return [self failure:error.localizedDescription];if(![_network setHotspot:NO error:&error])return [self failure:error.localizedDescription];_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];}
   if(![self writeSharingRuntimeEnabled:NO error:&error])return [self failure:error.localizedDescription];if(_baseline){if(![_network restoreBaseline:_baseline error:&error])return [self failure:error.localizedDescription];[[NSFileManager defaultManager]removeItemAtPath:journalPath error:nil];_baseline=nil;}
   if(![_store updateConfig:@{@"enabled":@NO} error:&error])return [self failure:error.localizedDescription];[self cancelAutomaticStopTimer];_automaticStopBlocked=NO;[self event];[self record:@"disabled" details:@{}];return [self status];}
- if([command isEqual:@"toggle"]){[_network refresh];command=[_network.snapshot[@"hotspotOn"] boolValue]?@"stop":@"start";}
+ BOOL toggled=[command isEqual:@"toggle"];
+ if(toggled){[_network refresh];command=[_network.snapshot[@"hotspotOn"] boolValue]?@"stop":@"start";}
  if([command isEqual:@"start"]){
+  NSDictionary *reply;
   if([_store.config[@"source"] isEqual:@"auto"]){
    if(![_store.config[@"enabled"] boolValue])return [self failure:@"请先启用 iOSHotspot。"];
    if(_automaticStopBlocked)return [self failure:_lastError?:@"请先关闭热点，完成旧会话清理后再开启。"];
    if(!_nativeVPN.busy&&[@[@"failed",@"unsupported"] containsObject:_nativeVPN.state[@"phase"]?:@""]&&![_nativeVPN stop:&error])return [self failure:error.localizedDescription];
    _automaticHotspotRequested=YES;_automaticStartFailed=NO;[self event];
-   return _automaticStartFailed?[self failure:_lastError]:[self status];
-  }return [self startSharing];}
+   reply=_automaticStartFailed?[self failure:_lastError]:[self status];
+  }else reply=[self startSharing];
+  if(toggled&&[reply[@"ok"] boolValue]){NSMutableDictionary *withTarget=[reply mutableCopy];withTarget[@"toggledTo"]=@YES;return withTarget;}
+  return reply;
+ }
  if([command isEqual:@"stop"]){
   _automaticHotspotRequested=NO;_automaticWasOn=NO;
   [_vpnConnector cancel];
-  if(_automaticStopping)return [self status];
+  if(_automaticStopping){NSDictionary *reply=[self status];if(toggled&&[reply[@"ok"] boolValue]){NSMutableDictionary *withTarget=[reply mutableCopy];withTarget[@"toggledTo"]=@NO;return withTarget;}return reply;}
   [self sample];_stopRequestedAt=NSDate.date;BOOL vpn=_nativeVPN.busy||[[self effectiveSource] isEqual:@"vpn"];
   if(vpn&&![_nativeVPN stop:&error]){_stopRequestedAt=nil;return [self failure:error.localizedDescription];}
   // 即使配置为VPN却没有存活的宿主，也必须实际关闭系统热点。
   if(![_network setHotspot:NO error:&error]){_stopRequestedAt=nil;return [self failure:error.localizedDescription];}
   if(vpn){_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];}
-  _automaticStopBlocked=NO;[self record:@"stopRequested" details:@{}];[self event];return [self status];}
+  _automaticStopBlocked=NO;[self record:@"stopRequested" details:@{}];[self event];
+  NSDictionary *reply=[self status];
+  if(toggled&&[reply[@"ok"] boolValue]){NSMutableDictionary *withTarget=[reply mutableCopy];withTarget[@"toggledTo"]=@NO;return withTarget;}
+  return reply;
+ }
  return [self failure:@"不支持的命令。"];
 }
 @end

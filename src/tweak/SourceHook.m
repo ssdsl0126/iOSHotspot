@@ -49,21 +49,27 @@ static void IHWriteDiagnostic(NSString *source,NSString *iface,NSString *origina
  }
 }
 static NSDictionary *IHReadRuntime(BOOL *present,NSString **failure){
- *present=NO;int fd=open(IHRuntimePath,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
- if(fd<0){if(errno==ENOENT)return nil;*present=YES;*failure=@"runtimeOpenRejected";return nil;}
- *present=YES;struct stat st;if(fstat(fd,&st)!=0||!S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&0777)!=0600||st.st_nlink!=1||st.st_size<2||st.st_size>4096){close(fd);*failure=@"runtimeFileRejected";return nil;}
- NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];size_t position=0;
- while(position<data.length){ssize_t n=read(fd,(char*)data.mutableBytes+position,data.length-position);if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);*failure=@"runtimeReadRejected";return nil;}position+=(size_t)n;}
- close(fd);id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
- if(![object isKindOfClass:NSDictionary.class]){*failure=@"runtimeJSONRejected";return nil;}
- NSDictionary *runtime=object;id enabled=runtime[@"enabled"];
- if(![enabled isKindOfClass:NSNumber.class]||([enabled doubleValue]!=0&&[enabled doubleValue]!=1)){*failure=@"runtimeEnabledRejected";return nil;}
- // 明确停用优先，停用不依赖其他字段是否存在，保证禁用后原样通过。
- if(![enabled boolValue])return runtime;
- if(![runtime[@"version"] isKindOfClass:NSNumber.class]||[runtime[@"version"] integerValue]!=1||[runtime[@"version"] doubleValue]!=1){*failure=@"runtimeVersionRejected";return nil;}
- struct timeval boot={0};size_t bootSize=sizeof(boot);int mib[2]={CTL_KERN,KERN_BOOTTIME};
- if(sysctl(mib,2,&boot,&bootSize,NULL,0)!=0||st.st_mtimespec.tv_sec<boot.tv_sec){*failure=@"runtimePreviousBootRejected";return nil;}
- return runtime;
+ for(unsigned attempt=0;attempt<4;attempt++){
+  *present=NO;int fd=open(IHRuntimePath,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+  if(fd<0){if(errno==ENOENT)return nil;*present=YES;*failure=@"runtimeOpenRejected";return nil;}
+  *present=YES;struct stat st={0};int code=fstat(fd,&st);
+  BOOL replaced=code==0&&S_ISREG(st.st_mode)&&st.st_uid==0&&(st.st_mode&0777)==0600&&st.st_nlink==0&&st.st_size>=2&&st.st_size<=4096;
+  if(replaced&&attempt<3){close(fd);usleep(2000);continue;}
+  if(code!=0||!S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&0777)!=0600||st.st_nlink!=1||st.st_size<2||st.st_size>4096){close(fd);*failure=@"runtimeFileRejected";return nil;}
+  NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];size_t position=0;
+  while(position<data.length){ssize_t n=read(fd,(char*)data.mutableBytes+position,data.length-position);if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);*failure=@"runtimeReadRejected";return nil;}position+=(size_t)n;}
+  close(fd);id object=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  if(![object isKindOfClass:NSDictionary.class]){*failure=@"runtimeJSONRejected";return nil;}
+  NSDictionary *runtime=object;id enabled=runtime[@"enabled"];
+  if(![enabled isKindOfClass:NSNumber.class]||([enabled doubleValue]!=0&&[enabled doubleValue]!=1)){*failure=@"runtimeEnabledRejected";return nil;}
+  // 明确停用优先，停用不依赖其他字段是否存在，保证禁用后原样通过。
+  if(![enabled boolValue])return runtime;
+  if(![runtime[@"version"] isKindOfClass:NSNumber.class]||[runtime[@"version"] integerValue]!=1||[runtime[@"version"] doubleValue]!=1){*failure=@"runtimeVersionRejected";return nil;}
+  struct timeval boot={0};size_t bootSize=sizeof(boot);int mib[2]={CTL_KERN,KERN_BOOTTIME};
+  if(sysctl(mib,2,&boot,&bootSize,NULL,0)!=0||st.st_mtimespec.tv_sec<boot.tv_sec){*failure=@"runtimePreviousBootRejected";return nil;}
+  return runtime;
+ }
+ return nil;
 }
 static BOOL IHUpstreamReady(NSString *name){
  struct ifaddrs *head=NULL;if(getifaddrs(&head)!=0)return NO;BOOL ready=NO;

@@ -189,8 +189,14 @@ static int forwardingByName(const char *name,void *old,size_t *oldSize,void *val
 }
 static BOOL adaptRAConfiguration(NSDictionary *session,BOOL *adapted){
  *adapted=NO;NSString *path=@"/Library/Preferences/SystemConfiguration/com.apple.mis.rtadvd.conf";
- int fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return NO;struct stat st;
- if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid||st.st_nlink!=1||st.st_size<1||st.st_size>32768){close(fd);return NO;}
+ int fd=-1;struct stat st={0};
+ for(unsigned attempt=0;attempt<4;attempt++){
+  fd=open(path.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return NO;
+  int code=fstat(fd,&st);
+  if(!code&&S_ISREG(st.st_mode)&&!st.st_uid&&!st.st_nlink&&st.st_size>=1&&st.st_size<=32768&&attempt<3){close(fd);fd=-1;usleep(2000);continue;}
+  if(code||!S_ISREG(st.st_mode)||st.st_uid||st.st_nlink!=1||st.st_size<1||st.st_size>32768){close(fd);return NO;}
+  break;
+ }
  NSMutableData *data=[NSMutableData dataWithLength:(NSUInteger)st.st_size];size_t offset=0;
  while(offset<data.length){ssize_t n=read(fd,(char*)data.mutableBytes+offset,data.length-offset);if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);return NO;}offset+=(size_t)n;}close(fd);
  NSString *text=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];if(!text)return NO;
@@ -218,13 +224,28 @@ static int spawnProcess(pid_t *pid,const char *path,const posix_spawn_file_actio
  if(!session||!IHNativeIPv6Enabled(session))return originalSpawn(pid,path,actions,attributes,argv,environment);
  BOOL adapted=NO;if(!adaptRAConfiguration(session,&adapted)){updateDiagnostic(session,@{@"raConfigurationReady":@NO,@"raConfigurationError":@"无法适配本轮IPv6通告配置"});return EINVAL;}
  if(!adapted)return originalSpawn(pid,path,actions,attributes,argv,environment);
- if([IHNativeReadJSON(IHNativeStatePath)[@"gateOpen"] boolValue]){int code=originalSpawn(pid,path,actions,attributes,argv,environment);updateDiagnostic(session,@{@"raConfigurationReady":@(code==0)});return code;}
- posix_spawnattr_t own;BOOL owned=!attributes;if(owned&&posix_spawnattr_init(&own))return EINVAL;
- posix_spawnattr_t *working=owned?&own:(posix_spawnattr_t*)attributes;short flags=0;int code=posix_spawnattr_getflags(working,&flags);
- if(!code)code=posix_spawnattr_setflags(working,flags|POSIX_SPAWN_START_SUSPENDED);
- if(!code){code=originalSpawn(pid,path,actions,working,argv,environment);posix_spawnattr_setflags(working,flags);}
- if(owned)posix_spawnattr_destroy(&own);
- if(!code&&pid){@synchronized(diagnostic){NSMutableArray *pids=[([diagnostic[@"nonce"] isEqual:session[@"nonce"]]?(diagnostic[@"heldRA"]?:@[]):@[]) mutableCopy];[pids addObject:@(*pid)];updateDiagnostic(session,@{@"heldRA":pids,@"raConfigurationReady":@YES});}}
+ NSDictionary *initialState=IHNativeReadJSON(IHNativeStatePath);
+ if([initialState[@"nonce"] isEqual:session[@"nonce"]]&&[initialState[@"gateOpen"] boolValue]){int code=originalSpawn(pid,path,actions,attributes,argv,environment);updateDiagnostic(session,@{@"raConfigurationReady":@(code==0)});return code;}
+ posix_spawnattr_t own;if(posix_spawnattr_init(&own))return EINVAL;
+ short flags=0;int code=0;
+ if(attributes){
+  code=posix_spawnattr_getflags(attributes,&flags);
+  sigset_t sigdefault,sigmask;pid_t pgroup=0;
+  if(!code&&(flags&POSIX_SPAWN_SETSIGDEF)){code=posix_spawnattr_getsigdefault(attributes,&sigdefault);if(!code)code=posix_spawnattr_setsigdefault(&own,&sigdefault);}
+  if(!code&&(flags&POSIX_SPAWN_SETSIGMASK)){code=posix_spawnattr_getsigmask(attributes,&sigmask);if(!code)code=posix_spawnattr_setsigmask(&own,&sigmask);}
+  if(!code&&(flags&POSIX_SPAWN_SETPGROUP)){code=posix_spawnattr_getpgroup(attributes,&pgroup);if(!code)code=posix_spawnattr_setpgroup(&own,pgroup);}
+ }
+ if(!code)code=posix_spawnattr_setflags(&own,flags|POSIX_SPAWN_START_SUSPENDED);
+ pid_t localPID=0;pid_t *targetPID=pid?:&localPID;
+ if(!code)code=originalSpawn(targetPID,path,actions,&own,argv,environment);
+ posix_spawnattr_destroy(&own);
+ if(!code&&*targetPID>1){
+  @synchronized(diagnostic){NSMutableArray *pids=[([diagnostic[@"nonce"] isEqual:session[@"nonce"]]?(diagnostic[@"heldRA"]?:@[]):@[]) mutableCopy];[pids addObject:@(*targetPID)];updateDiagnostic(session,@{@"heldRA":pids,@"raConfigurationReady":@YES});}
+  NSDictionary *latestState=IHNativeReadJSON(IHNativeStatePath);
+  if(([latestState[@"nonce"] isEqual:session[@"nonce"]]&&[latestState[@"gateOpen"] boolValue])||![IH16ActiveSession()[@"nonce"] isEqual:session[@"nonce"]]){
+   if(IHNativeProcess(*targetPID,"rtadvd"))kill(*targetPID,SIGCONT);
+  }
+ }
  return code;
 }}
 static Boolean addRule(void *user,uintptr_t position,xpc_object_t rule){
@@ -234,11 +255,21 @@ static Boolean addRule(void *user,uintptr_t position,xpc_object_t rule){
   if(block)updateDiagnostic(session,@{@"lastIPv6BlockInterface":internal,@"lastIPv6BlockTransport":IH16BridgeTransport(session,internal)?:@""});
   xpc_object_t copy=xpc_copy(rule);if(!block){xpc_object_t from=xpc_dictionary_create(NULL,NULL,0);xpc_dictionary_set_string(from,"address-number",prefix.UTF8String);xpc_dictionary_set_value(copy,"from",from);}
   Boolean accepted=originalAddRule(user,position,copy);if(!accepted)return accepted;
-  NSString *key=ruleKey(user,position);NSArray *staged;@synchronized(ruleSessions){staged=ruleSessions[key][@"compatBridges"]?:@[];}
-  if(![staged containsObject:internal]){
-   if((block&&!addCompatiblePass(user,position,session,internal,prefix))||!addCompatibleNAT66(user,position,session,prefix))return false;
-   recordRule(session,user,position,@{@"nat66":@YES,@"prefixCompatibility":@YES,@"compatBridges":[staged arrayByAddingObject:internal]});
-  }return accepted;
+  @synchronized(ruleSessions){
+   NSString *key=ruleKey(user,position);
+   NSMutableDictionary *entry=[ruleSessions[key] mutableCopy]?:[NSMutableDictionary new];
+   if(![entry[@"nonce"] isEqual:session[@"nonce"]])[entry removeAllObjects];
+   NSArray *staged=entry[@"compatBridges"]?:@[];
+   if(![staged containsObject:internal]){
+    if((block&&!addCompatiblePass(user,position,session,internal,prefix))||!addCompatibleNAT66(user,position,session,prefix))return false;
+    entry[@"nonce"]=session[@"nonce"];
+    entry[@"nat66"]=@YES;
+    entry[@"prefixCompatibility"]=@YES;
+    entry[@"compatBridges"]=[staged arrayByAddingObject:internal];
+    ruleSessions[key]=entry;
+   }
+  }
+  return accepted;
  }
  Boolean accepted=originalAddRule(user,position,rule);if(!accepted||!rule||xpc_get_type(rule)!=XPC_TYPE_DICTIONARY||!session)return accepted;
   xpc_object_t from=xpc_dictionary_get_value(rule,"from");const char *source=from?xpc_dictionary_get_string(from,"address-number"):NULL,*interface=xpc_dictionary_get_string(rule,"interface");

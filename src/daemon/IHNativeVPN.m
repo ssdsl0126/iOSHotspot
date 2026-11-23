@@ -91,8 +91,18 @@
 - (BOOL)stop:(NSError**)error{
  double deadline=IHMonotonicTime()+IHVPNStopTimeout;
  const char *helper=IH16Helper.UTF8String;
- if(_pid>1&&IHNativeProcess(_pid,helper)){kill(_pid,SIGTERM);int status=0;BOOL finished=NO;
-  do{pid_t result=waitpid(_pid,&status,WNOHANG);if(result==_pid||(result<0&&errno==ECHILD&&!IHNativeProcess(_pid,helper))){finished=YES;break;}usleep(100000);}while(IHMonotonicTime()<deadline);
+ if(_pid>1){
+  if(IHNativeProcess(_pid,helper))kill(_pid,SIGTERM);
+  int status=0;BOOL finished=NO;
+  do{
+   pid_t result=waitpid(_pid,&status,WNOHANG);
+   if(result==_pid||(result<0&&errno==ECHILD&&!IHNativeProcess(_pid,helper))){finished=YES;break;}
+   if(!IHNativeProcess(_pid,helper)){
+    result=waitpid(_pid,&status,WNOHANG);
+    if(result==_pid||(result<0&&errno==ECHILD)){finished=YES;break;}
+   }
+   usleep(100000);
+  }while(IHMonotonicTime()<deadline);
   if(!finished){IHNativeSetForwarding(AF_INET,0);IHNativeSetForwarding(AF_INET6,0);return [self fail:@"原生 VPN 后台未完成退出，已阻断转发并保留恢复日志。" error:error];}
  }
  if(_exitWatch){dispatch_source_cancel(_exitWatch);_exitWatch=nil;}
