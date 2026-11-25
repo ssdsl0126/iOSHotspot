@@ -25,13 +25,13 @@
       "GCC_WARN_UNUSED_FUNCTION": "NO",
       "GCC_WARN_UNUSED_PARAMETER": "NO",
       "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
-      "MARKETING_VERSION": "0.2.50",
-      "CURRENT_PROJECT_VERSION": "50",
+      "MARKETING_VERSION": "0.2.75",
+      "CURRENT_PROJECT_VERSION": "58",
       "GCC_PREPROCESSOR_DEFINITIONS": [
         "$(inherited)",
         "PRIVATE=1",
         "IPHONEOS_ARM64=1",
-        "IH_BUILD_VERSION=\\\"0.2.50\\\""
+        "IH_BUILD_VERSION=\\\"0.2.75\\\""
       ],
       "HEADER_SEARCH_PATHS": [
         "$(inherited)",

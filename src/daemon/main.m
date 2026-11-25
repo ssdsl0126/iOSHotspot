@@ -10,6 +10,9 @@
 #import "../common/IHKernelVPN.h"
 #import "../common/IHKernelRoute.h"
 #import "../common/IHSourceMode.h"
+#import "../common/IHVPNStartup.h"
+#import "../common/IHLiveSharing.h"
+#import "../common/IHIPv6Handoff.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -62,8 +65,17 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
 @property(nonatomic,strong) NSDictionary *automaticStartPending,*automaticCleanupFailure;
 @property(nonatomic) BOOL automaticHotspotRequested,automaticStartFailed,automaticWasOn,automaticReconciling;
 @property(nonatomic) BOOL automaticStopping,automaticStopBlocked;
+@property(nonatomic) BOOL automaticWaitingForUpstream;
 @property(nonatomic) double automaticStopDeadline;
 @property(nonatomic,strong) dispatch_source_t automaticStopTimer;
+@property(nonatomic) double automaticEmptySince;
+@property(nonatomic) BOOL liveAutomaticMode,liveGateOpen,liveStartPending,liveStartRetried,liveWasOn;
+@property(nonatomic) unsigned liveInterfaceIndex;
+@property(nonatomic) double liveStartAt,liveChangedAt,liveReadySince;
+@property(nonatomic,copy) NSString *liveNonce,*liveUpstream;
+@property(nonatomic,strong) NSDictionary *liveBinding;
+@property(nonatomic,strong) NSArray *liveBridges;
+@property(nonatomic,strong) dispatch_source_t liveTimer;
 - (NSDictionary*)request:(NSDictionary*)request;
 - (void)event;
 - (BOOL)captureNetworkBaseline:(NSError**)error;
@@ -76,24 +88,33 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
 - (void)retryAutomaticWiFiStart:(NSString*)tag;
 - (void)reconcileAutomaticSource;
 - (void)cancelAutomaticStopTimer;
+- (BOOL)usesLiveAutomatic;
+- (void)reconcileLiveAutomatic;
+- (void)resetLiveAutomatic;
+- (void)closeLiveGate;
 @end
 @implementation IHService
 - (NSDictionary*)currentKernelVPNBinding{return IHKernelVPNBinding();}
 - (NSDictionary*)networkSnapshot {
  NSDictionary *raw=_network.snapshot;
+ if([self usesLiveAutomatic]){
+  NSMutableDictionary *value=[raw mutableCopy];
+  if(_liveGateOpen&&_liveUpstream.length){value[@"upstream"]=_liveUpstream;value[@"externalInterfaces"]=@[_liveUpstream];}
+  return value;
+ }
  if(![[self effectiveSource] isEqual:@"vpn"]||![_store.config[@"enabled"] boolValue])return raw;
  // 旧客户端可能不发布接口数组；只聚合本轮原生门控已核实的实际网桥。
  NSDictionary *session=IH16ActiveSession(),*state=IHNativeReadJSON(IHNativeStatePath);
  BOOL ipv6=IHNativeIPv6Enabled(session);
- if(!session||![state[@"phase"] isEqual:@"running"]||![state[@"gateOpen"] isEqual:@YES]||
+ if(![raw[@"sharing"][@"UState"] isEqual:@1023]||!session||![state[@"phase"] isEqual:@"running"]||![state[@"gateOpen"] isEqual:@YES]||
     !IH16VPNIdentityMatches(session[@"binding"],ipv6)||!IH16VPNRoutesMatch(session[@"binding"],ipv6))return raw;
  NSArray *bridges=IH16SessionBridges(session);
  if(!bridges.count||![[NSSet setWithArray:bridges] isEqual:[NSSet setWithArray:state[@"bridges"]?:@[]]])return raw;
  NSString *name=session[@"binding"][@"interface"];NSMutableDictionary *value=[raw mutableCopy];
- [value addEntriesFromDictionary:@{@"upstream":name,@"externalInterfaces":@[name],@"internalInterfaces":bridges,@"active":@YES}];return value;
+ [value addEntriesFromDictionary:@{@"upstream":name,@"externalInterfaces":@[name],@"internalInterfaces":bridges,@"active":@YES,@"hotspotOn":@YES}];return value;
 }
 - (instancetype)init {if((self=[super init])){
- _legacyStartToken=-1;_nativeVPN=[IHNativeVPN new];_vpnConnector=[IHVPNConnector new];_store=[[IHStore alloc]initWithDirectory:dataDirectory];_network=[IHNetwork new];_lastError=@"";
+ _liveAutomaticMode=YES;_legacyStartToken=-1;_nativeVPN=[IHNativeVPN new];_vpnConnector=[IHVPNConnector new];_store=[[IHStore alloc]initWithDirectory:dataDirectory];_network=[IHNetwork new];_lastError=@"";
  _clients=[[IHClients alloc]initWithQueue:dispatch_get_main_queue()];_seenClientPackets=[NSMutableDictionary dictionary];
  NSData *saved=[NSData dataWithContentsOfFile:journalPath];if(saved){id v=[NSJSONSerialization JSONObjectWithData:saved options:0 error:nil];if([v isKindOfClass:NSDictionary.class])_baseline=v;else _lastError=@"恢复日志损坏，禁止启动新的网络修改。";}
  __weak IHService *weak=self;_network.changed=^{[weak event];};_clients.changed=^{[weak collectClients];[weak announce];};
@@ -110,7 +131,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  NSError *policyError=nil;if(![self syncNativeSourcePolicy:&policyError])_lastError=policyError.localizedDescription?:@"共享来源同步失败。";
  [_store expireAt:NSDate.date];[_store save];[self event];
  }return self;}
-- (void)dealloc {[self cancelAutomaticStopTimer];if(_legacyStartToken>=0)notify_cancel(_legacyStartToken);}
+- (void)dealloc {[self resetLiveAutomatic];[self cancelAutomaticStopTimer];if(_legacyStartToken>=0)notify_cancel(_legacyStartToken);}
 - (void)scheduleExpiry {
  // 其他状态事件也可能已成功保存；清掉本清理任务的旧失败状态，避免阻止后续启动。
  if(_expiryRetryAfter&&!_store.lastError){if([_lastError isEqual:_expiryError])_lastError=@"";_expiryError=nil;_expiryRetryAfter=nil;}
@@ -138,8 +159,14 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  for(NSString *identity in _seenClientPackets.allKeys)if(![identities containsObject:identity])[_seenClientPackets removeObjectForKey:identity];
 }
 - (BOOL)writeSharingRuntimeEnabled:(BOOL)enabled error:(NSError**)error {
- NSString *source=[self effectiveSource];NSMutableDictionary *value=[@{@"version":@1,@"enabled":@(enabled),@"source":source,@"upstream":[source isEqual:@"wifi"]?@"en0":@"",@"vpnIPv6":_store.config[@"vpnIPv6"]?:@NO} mutableCopy];
- if([source isEqual:@"vpn"]&&enabled){value[@"kernelBackendVersion"]=@4;value[@"nativeSession"]=_nativeVPN.nonce;value[@"allowLegacyStart"]=@(_vpnBinding.count>0);value[@"vpnBinding"]=_vpnBinding?:@{};value[@"upstream"]=_vpnBinding[@"interface"]?:@"";value[@"daemonPID"]=@(getpid());}
+ NSString *source=[self effectiveSource];NSMutableDictionary *value=[@{@"version":@1,@"enabled":@(enabled),@"source":source,@"sourceMode":_store.config[@"source"]?:@"cellular",@"upstream":[source isEqual:@"wifi"]?@"en0":@"",@"vpnIPv6":_store.config[@"vpnIPv6"]?:@NO} mutableCopy];
+ if([self usesLiveAutomatic]){
+  value[@"liveSwitch"]=@1;value[@"liveNonce"]=_liveNonce?:@"";value[@"upstream"]=_liveUpstream?:@"";
+  value[@"daemonPID"]=@(getpid());value[@"liveInterfaceIndex"]=@(_liveInterfaceIndex);value[@"liveGateOpen"]=@(_liveGateOpen);
+  value[@"vpnBinding"]=_liveBinding?:@{};
+  value[@"liveWiFiIPv6"]=@([source isEqual:@"wifi"]&&IHKernelRouteIndex(AF_INET6,"2606:4700:4700::1111")==if_nametoindex("en0"));
+ }
+ else if([source isEqual:@"vpn"]&&enabled){value[@"kernelBackendVersion"]=@4;value[@"nativeSession"]=_nativeVPN.nonce;value[@"allowLegacyStart"]=@(_vpnBinding.count>0);value[@"vpnBinding"]=_vpnBinding?:@{};value[@"upstream"]=_vpnBinding[@"interface"]?:@"";value[@"daemonPID"]=@(getpid());}
  // 先以0600创建临时文件，再替换授权；替换后chmod会暴露短暂的0644窗口。
  if(IHNativeWriteJSON(IHSourceRuntimePath,value))return YES;
  if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:errno?:EIO userInfo:@{NSLocalizedDescriptionKey:@"无法原子保存共享授权。"}];return NO;
@@ -178,7 +205,8 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  BOOL currentBinding=IHNativeBindingMatches(binding,current,[_store.config[@"vpnIPv6"] boolValue]);
  BOOL vpn=binding.count>0||[_network.snapshot[@"vpnConnected"] boolValue];
  NSString *source=IHResolvedSource(@"auto",vpn,[_network.snapshot[@"wifiConnected"] boolValue]);
- return @{@"source":source,@"binding":binding?:@{},@"vpnReady":@(currentBinding&&binding.count>0&&[self currentVPNRoutesReady:binding])};
+ BOOL upstreamReady=[_network.snapshot[@"wifiConnected"] boolValue]||[_network.snapshot[@"cellularConnected"] boolValue];
+ return @{@"source":source,@"binding":binding?:@{},@"vpnReady":@(currentBinding&&binding.count>0&&[self currentVPNRoutesReady:binding]),@"upstreamReady":@(upstreamReady)};
 }
 - (void)blockAutomaticForwarding {
  IHNativeSetForwarding(AF_INET,0);IHNativeSetForwarding(AF_INET6,0);
@@ -187,20 +215,49 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  if(_automaticStopTimer){dispatch_source_cancel(_automaticStopTimer);_automaticStopTimer=nil;}
  _automaticStopping=NO;
 }
+#include "IHLiveAutomatic.inc"
+
 - (void)reconcileAutomaticSource {
+ if([self usesLiveAutomatic]){[self reconcileLiveAutomatic];return;}
  if(![_store.config[@"source"] isEqual:@"auto"]||_automaticReconciling)return;
+ BOOL resumingUpstream=_automaticWaitingForUpstream;
  if(!_automaticStopBlocked){
   NSDictionary *identity=[self automaticDetection],*raw=_network.snapshot[@"sharing"];NSString *target=identity[@"source"];
+  if(_automaticHotspotRequested&&![identity[@"upstreamReady"] boolValue]){
+   if(!_automaticWaitingForUpstream){
+    NSError *error=nil;
+    if(![self writeSharingRuntimeEnabled:NO error:&error]){if(_nativeVPN.busy)[_nativeVPN requestStop:nil];[self blockAutomaticForwarding];_automaticStopBlocked=YES;_automaticStartFailed=YES;_lastError=error.localizedDescription;return;}
+    [self blockAutomaticForwarding];
+    if(_nativeVPN.busy){if(![_nativeVPN requestStop:&error]){_automaticStopBlocked=YES;_automaticStartFailed=YES;_lastError=error.localizedDescription;return;}}
+    else if(!IHSharingIsStopped(raw)){
+     // 热点占用同频无线口会中止原生自动加入；只关闭一次，让真实上游先恢复。
+     if(![_network setHotspot:NO error:&error]){_automaticStopBlocked=YES;_automaticStartFailed=YES;_lastError=error.localizedDescription?:@"等待上游前未能关闭旧热点，已阻断转发。";return;}
+    }
+   }
+   [self blockAutomaticForwarding];
+   // utun和VPN连接标志不能代替底层网络；保留开启意图，不反复拆建为无效蜂窝来源。
+   _automaticWaitingForUpstream=YES;_automaticStartPending=nil;_automaticWasOn=NO;_idleSince=nil;
+   _lastError=@"正在等待上游 Wi-Fi 或蜂窝网络恢复。";return;
+  }
+  if(_automaticWaitingForUpstream){_automaticWaitingForUpstream=NO;_automaticStartFailed=NO;}
   NSDictionary *pending=_automaticStartPending;
   if(pending){
    BOOL same=[pending[@"source"] isEqual:target];NSDictionary *current=[self currentKernelVPNBinding];
    if([target isEqual:@"vpn"]&&current.count&&[pending[@"binding"] count]&&!IHSameVPNTunnel(current,pending[@"binding"]))same=NO;
-   BOOL ready=[target isEqual:@"vpn"]?_nativeVPN.running:([raw[@"State"] intValue]==1023&&[raw[@"UState"] intValue]==1023);
+   BOOL ready=[[self networkSnapshot][@"hotspotOn"] boolValue]&&(![target isEqual:@"vpn"]||_nativeVPN.running);
    BOOL failed=[target isEqual:@"vpn"]&&[@[@"failed",@"unsupported"] containsObject:_nativeVPN.state[@"phase"]?:@""];
    if(!same||ready||failed)_automaticStartPending=nil;
    else if(IHMonotonicTime()<[pending[@"deadline"] doubleValue]){
     if([pending[@"source"] isEqual:@"wifi"]&&[raw[@"UState"] isEqual:@1023]&&![pending[@"wifiEnableObserved"] boolValue]){
      NSMutableDictionary *updated=[pending mutableCopy];updated[@"wifiEnableObserved"]=@YES;_automaticStartPending=updated;
+    }
+    // 冷态请求只使原生服务变为可用时，按真实关闭就绪事件补发，不等待固定一秒。
+    if([pending[@"source"] isEqual:@"wifi"]&&![pending[@"wifiRetried"] boolValue]&&
+       ![pending[@"wifiEnableObserved"] boolValue]&&![pending[@"wifiRetryQueued"] boolValue]&&
+       [raw[@"State"] isEqual:@1022]&&IHSharingIsStopped(raw)){
+     NSMutableDictionary *updated=[_automaticStartPending mutableCopy];updated[@"wifiRetryQueued"]=@YES;_automaticStartPending=updated;
+     NSString *tag=pending[@"tag"];__weak IHService *weak=self;
+     dispatch_async(dispatch_get_main_queue(),^{[weak retryAutomaticWiFiStart:tag];});
     }
     return;
    }
@@ -228,22 +285,48 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   [self cancelAutomaticStopTimer];finishedAutomaticStop=YES;
  }
  if(_automaticStopBlocked)return;
- NSDictionary *identity=[self automaticDetection];NSString *target=identity[@"source"];
+ NSDictionary *identity=[self automaticDetection],*raw=_network.snapshot[@"sharing"];NSString *target=identity[@"source"];
  BOOL identityChanged=![_automaticIdentity isEqual:identity];
  BOOL bindingChanged=![_automaticIdentity[@"binding"] isEqual:identity[@"binding"]];
  BOOL sourceChanged=_automaticSource&&![_automaticSource isEqual:target];
- BOOL active=[_network.snapshot[@"hotspotOn"] boolValue];NSString *phase=_nativeVPN.state[@"phase"]?:@"idle";
+ BOOL active=[[self networkSnapshot][@"hotspotOn"] boolValue];NSString *phase=_nativeVPN.state[@"phase"]?:@"idle";
  if(!finishedAutomaticStop&&[@[@"failed",@"unsupported"] containsObject:phase])_automaticStartFailed=YES;
  if(![_store.config[@"enabled"] boolValue]){_automaticSource=target;_automaticIdentity=identity;_automaticHotspotRequested=NO;_automaticWasOn=NO;return;}
  if(active)_automaticHotspotRequested=YES;
  // 系统设置手动关闭也应取消跟随；VPN失效造成的关闭保留本轮开启意图。
- if(!finishedAutomaticStop&&_automaticWasOn&&!active&&!sourceChanged&&!identityChanged&&[@[@"idle",@"running",@"stopped"] containsObject:phase])_automaticHotspotRequested=NO;
+ if(!finishedAutomaticStop&&_automaticWasOn&&!active&&[raw[@"UState"] intValue]!=1023&&!sourceChanged&&!identityChanged&&[@[@"idle",@"running",@"stopped"] containsObject:phase])_automaticHotspotRequested=NO;
+ // 系统可能保留开启意图，却撤掉全部内桥和无线口。稳定一秒后清理并重建一次，
+ // 避免把原生空壳永久当成已开启；真实的用户关闭仍以UState撤回为准。
+ BOOL scEmpty=!resumingUpstream&&_automaticHotspotRequested&&_automaticWasOn&&!active&&!sourceChanged&&!bindingChanged&&
+  [raw[@"State"] isEqual:@1023]&&[raw[@"UState"] isEqual:@1023]&&
+  [raw[@"InternalInterfaces"] isKindOfClass:NSArray.class]&&[raw[@"InternalInterfaces"] count]==0;
+ BOOL empty=scEmpty&&IHSharingIsEmptyWithoutKernelInterfaces(raw);
+ // 同一来源仍有活动内核接口时，既不宣称就绪，也不重发启动或销毁正在收敛的会话。
+ // 来源或绑定变化不会走此分支，仍须撤回旧授权并完成接口清理。
+ if(scEmpty&&!empty){_automaticEmptySince=0;return;}
+ if(!empty)_automaticEmptySince=0;
+ else if(_automaticEmptySince<=0){
+  _automaticEmptySince=IHMonotonicTime();double observed=_automaticEmptySince;__weak IHService *weak=self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{IHService *strong=weak;if(strong&&strong.automaticEmptySince==observed)[strong event];});
+  return;
+ }else if(IHMonotonicTime()-_automaticEmptySince<1)return;
+ BOOL recoverEmpty=empty;
  // 路由暂时未就绪由后台门控处理，不反复销毁同一条VPN会话。
- BOOL rebuild=sourceChanged||(_automaticSource&&[_automaticSource isEqual:@"vpn"]&&bindingChanged&&(_nativeVPN.busy||_automaticHotspotRequested));
+ BOOL rebuild=resumingUpstream||recoverEmpty||sourceChanged||(_automaticSource&&[_automaticSource isEqual:@"vpn"]&&bindingChanged&&(_nativeVPN.busy||_automaticHotspotRequested));
  _automaticReconciling=YES;
  if(rebuild){
   NSError *error=nil;
-  if(active||_nativeVPN.busy)[self blockAutomaticForwarding];
+  if([@[@"wifi",@"vpn"] containsObject:_automaticSource?:@""])IHRecordIPv6Prefixes();
+  if(active||_nativeVPN.busy||recoverEmpty||!IHSharingIsStopped(raw)){
+   // 先撤回旧会话授权，避免其周期校验把主动阻断误当成漂移而恢复。
+   if(![self writeSharingRuntimeEnabled:NO error:&error]){
+    if(_nativeVPN.busy)[_nativeVPN requestStop:nil];
+    [self blockAutomaticForwarding];_automaticStartFailed=YES;_automaticStopBlocked=YES;
+    _lastError=error.localizedDescription?:@"无法撤回旧共享授权，已阻断转发。";_automaticReconciling=NO;return;
+   }
+   [self blockAutomaticForwarding];
+  }
+  if(recoverEmpty)_automaticEmptySince=0;
   if(active)[self sample];
   if(_nativeVPN.busy){
    // 自动切换不能同步等待后台清理，否则会堵住4秒状态请求。
@@ -263,7 +346,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   if(!stopped||!IHSharingIsStopped(_network.snapshot[@"sharing"])){_lastError=error.localizedDescription?:@"自动模式正在等待旧共享接口释放。";_automaticStartFailed=YES;_automaticCleanupFailure=identity;[self writeSharingRuntimeEnabled:NO error:nil];_automaticReconciling=NO;return;}
   _vpnBinding=nil;_vpnStartedAt=nil;active=NO;_automaticWasOn=NO;
  }
- if(sourceChanged||bindingChanged||finishedAutomaticStop)_automaticStartFailed=NO;
+ if(resumingUpstream||sourceChanged||bindingChanged||finishedAutomaticStop||recoverEmpty)_automaticStartFailed=NO;
  _automaticSource=target;_automaticIdentity=identity;
  if(identityChanged){
   _vpnBinding=[target isEqual:@"vpn"]?identity[@"binding"]:nil;
@@ -276,23 +359,34 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
    if(![response[@"ok"] boolValue]){_lastError=response[@"error"]?:@"自动来源启动失败。";_automaticStartFailed=YES;}
   }
  }
- _automaticWasOn=[_network.snapshot[@"hotspotOn"] boolValue];_automaticReconciling=NO;
+ _automaticWasOn=[[self networkSnapshot][@"hotspotOn"] boolValue];_automaticReconciling=NO;
 }
 
 - (void)retryAutomaticWiFiStart:(NSString*)tag {
  NSDictionary *pending=_automaticStartPending;
+ if([pending[@"tag"] isEqual:tag]&&[pending[@"wifiRetryQueued"] boolValue]){
+  NSMutableDictionary *updated=[pending mutableCopy];[updated removeObjectForKey:@"wifiRetryQueued"];_automaticStartPending=updated;pending=updated;
+ }
  if(![pending[@"tag"] isEqual:tag]||![pending[@"source"] isEqual:@"wifi"]||
-    [pending[@"wifiRetried"] boolValue]||[pending[@"wifiEnableObserved"] boolValue]||
+    [pending[@"wifiRetried"] boolValue]||
     IHMonotonicTime()>=[pending[@"deadline"] doubleValue]||
     ![_store.config[@"source"] isEqual:@"auto"]||![_store.config[@"enabled"] boolValue]||
     !_automaticHotspotRequested||_automaticStopping||_automaticStopBlocked||_nativeVPN.busy)return;
  [_network refresh];
  NSDictionary *raw=_network.snapshot[@"sharing"];
  // 首次请求有时只让系统从不可用变为可用但关闭；仅在同一来源、没有旧接口时补发一次。
- if(![[self automaticDetection][@"source"] isEqual:@"wifi"]||
-    ![raw[@"State"] isEqual:@1022]||![raw[@"UState"] isEqual:@1022]||!IHSharingIsStopped(raw))return;
+ BOOL closed=[raw[@"State"] isEqual:@1022]&&[raw[@"UState"] isEqual:@1022]&&IHSharingIsStopped(raw);
+ BOOL empty=IHSharingIsEmptyWithoutKernelInterfaces(raw);
+ if(![[self automaticDetection][@"source"] isEqual:@"wifi"]||(!closed&&!empty)||(closed&&[pending[@"wifiEnableObserved"] boolValue]))return;
  NSMutableDictionary *updated=[pending mutableCopy];updated[@"wifiRetried"]=@YES;_automaticStartPending=updated;
  NSError *error=nil;
+ if(empty){
+  BOOL stopped=[self writeSharingRuntimeEnabled:NO error:&error];[self blockAutomaticForwarding];
+  if(stopped)stopped=[_network setHotspot:NO error:&error]&&IHSharingIsStopped(_network.snapshot[@"sharing"]);
+  if(!stopped||![self syncNativeSourcePolicy:&error]){
+   _automaticStartPending=nil;_automaticStartFailed=YES;_lastError=error.localizedDescription?:@"空壳共享未能完成清理，已阻断转发。";[self writeSharingRuntimeEnabled:NO error:nil];return;
+  }
+ }
  if(![_network setHotspot:YES error:&error]){
   _automaticStartPending=nil;_automaticStartFailed=YES;_lastError=error.localizedDescription?:@"系统拒绝再次开启 Wi-Fi 共享。";
   [self writeSharingRuntimeEnabled:NO error:nil];
@@ -305,7 +399,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  NSDictionary *reply=[self performStartSharing];
  if(automatic){
   NSDictionary *raw=_network.snapshot[@"sharing"];
-  BOOL ready=[[self effectiveSource] isEqual:@"vpn"]?_nativeVPN.running:([raw[@"State"] intValue]==1023&&[raw[@"UState"] intValue]==1023);
+  BOOL ready=[[self networkSnapshot][@"hotspotOn"] boolValue]&&(![[self effectiveSource] isEqual:@"vpn"]||_nativeVPN.running);
   if(![reply[@"ok"] boolValue]||ready)_automaticStartPending=nil;
  }
  if(automatic&&[_automaticStartPending[@"tag"] isEqual:tag]){
@@ -361,15 +455,19 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
 }
 - (void)event {
  if(_processing)return;_processing=YES;[_network refresh];[self reconcileAutomaticSource];
- if(_automaticStopping||_automaticStopBlocked){_processing=NO;[self announce];return;}
- BOOL active=[_network.snapshot[@"hotspotOn"] boolValue];BOOL enabled=[_store.config[@"enabled"] boolValue];
- if(enabled&&[[self effectiveSource] isEqual:@"vpn"]){
+ if(_automaticStopping||_automaticStopBlocked||_automaticWaitingForUpstream){_processing=NO;[self announce];return;}
+ BOOL active=[[self networkSnapshot][@"hotspotOn"] boolValue];BOOL enabled=[_store.config[@"enabled"] boolValue];
+ if(enabled&&[[self effectiveSource] isEqual:@"vpn"]&&![self usesLiveAutomatic]){
   NSDictionary *state=_nativeVPN.state;NSString *phase=state[@"phase"];
   if([@[@"creating",@"startingRadio",@"running",@"paused",@"stopping"] containsObject:phase]&&!_nativeVPN.busy){
    IHNativeSetForwarding(AF_INET,0);IHNativeSetForwarding(AF_INET6,0);_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];[_network setHotspot:NO error:nil];
    _lastError=@"原生 VPN 后台意外退出，已阻断转发并关闭热点。";
   }
-  if(_nativeVPN.running&&!active){_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];[_nativeVPN stop:nil];}
+  // 旧客户端可不发布SC接口数组；短暂缺失由已核实网桥或稳定空壳恢复处理。
+  // 自动模式只有明确关闭意图或确认不可用，才在此同步停止本轮会话。
+  NSDictionary *sharing=_network.snapshot[@"sharing"];
+  BOOL withdrawn=[sharing[@"UState"] isEqual:@1022]||IHSharingIsUnavailableEmpty(sharing);
+  if(_nativeVPN.running&&!active&&(![_store.config[@"source"] isEqual:@"auto"]||withdrawn)){_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];[_nativeVPN stop:nil];}
   if([@[@"failed",@"unsupported"] containsObject:phase]){
    if([_store.config[@"source"] isEqual:@"auto"])_automaticStartFailed=YES;
    _lastError=state[@"error"]?:@"原生 VPN 会话失败，热点已关闭。";_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];
@@ -388,20 +486,20 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   if(idle&&_idleSince&&[NSDate.date timeIntervalSinceDate:_idleSince]>=idle*60)reason=@"idle";
   if(batteryLimit&&battery>=0&&battery<=batteryLimit)reason=@"lowBattery";
   if(dailyLimit&&[totals[@"todayRx"] unsignedLongLongValue]+[totals[@"todayTx"] unsignedLongLongValue]>=dailyLimit)reason=@"dailyLimit";
-  if([[self effectiveSource] isEqual:@"wifi"]&&[_network.snapshot[@"externalInterfaces"] count]&&![_network.snapshot[@"upstream"] isEqual:@"en0"])reason=@"selectedSourceUnavailable";
+  if(![self usesLiveAutomatic]&&[[self effectiveSource] isEqual:@"wifi"]&&[_network.snapshot[@"externalInterfaces"] count]&&![_network.snapshot[@"upstream"] isEqual:@"en0"])reason=@"selectedSourceUnavailable";
   if(reason){_automaticHotspotRequested=NO;_automaticWasOn=NO;NSError *error=nil;if([[self effectiveSource] isEqual:@"vpn"])[_nativeVPN stop:&error];else [_network setHotspot:NO error:&error];_lastError=error.localizedDescription?:@"";[self record:@"automaticStop" details:@{@"reason":reason}];}
  }else{
   _vpnStartedAt=nil;
   if(_timer){dispatch_source_cancel(_timer);_timer=nil;}
   if(_sessionStart){[_store save];_sessionStart=nil;_previousCounters=nil;_measuredInterface=@"";[self record:@"sessionEnded" details:@{}];}
  }
- if([_store.config[@"source"] isEqual:@"auto"])_automaticWasOn=[_network.snapshot[@"hotspotOn"] boolValue];
+ if([_store.config[@"source"] isEqual:@"auto"]&&!_automaticEmptySince)_automaticWasOn=[[self networkSnapshot][@"hotspotOn"] boolValue];
  [_store expireAt:NSDate.date];[self scheduleExpiry];_processing=NO;[self announce];
 }
 - (NSDictionary*)status {
  [_network refresh];NSMutableDictionary *result=[[self networkSnapshot] mutableCopy];[result removeObjectForKey:@"sharing"];
  result[@"ok"]=@YES;result[@"enabled"]=_store.config[@"enabled"];result[@"config"]=_store.config;result[@"source"]=_store.config[@"source"];result[@"effectiveSource"]=[self effectiveSource];
- result[@"automaticSource"]=@{@"active":@([_store.config[@"source"] isEqual:@"auto"]),@"requested":@(_automaticHotspotRequested),@"phase":_automaticStartFailed?@"failed":(_automaticReconciling||_automaticStopping)?@"switching":(_automaticHotspotRequested&&[[self effectiveSource] isEqual:@"vpn"]&&!_nativeVPN.running)?@"waitingVPN":@"idle"};
+ result[@"automaticSource"]=@{@"active":@([_store.config[@"source"] isEqual:@"auto"]),@"requested":@(_automaticHotspotRequested),@"phase":_automaticStartFailed?@"failed":_automaticWaitingForUpstream?@"waitingUpstream":(_automaticReconciling||_automaticStopping)?@"switching":(_automaticHotspotRequested&&[[self effectiveSource] isEqual:@"vpn"]&&!_nativeVPN.running)?@"waitingVPN":@"idle"};
  [self collectClients];NSMutableArray *recent=[NSMutableArray array];NSArray *history=[_store historyAt:NSDate.date];NSDictionary *names=[NSDictionary dictionaryWithObjects:[history valueForKey:@"name"] forKeys:[history valueForKey:@"id"]];
  for(NSDictionary *client in [_clients clientsAt:NSDate.date])if([client[@"activeRecent"] boolValue]){NSMutableDictionary *value=[client mutableCopy];if(names[value[@"id"]])value[@"name"]=names[value[@"id"]];value[@"connected"]=@YES;[recent addObject:value];}
  result[@"clients"]=recent;result[@"clientDiscovery"]=_clients.diagnostics;result[@"history"]=history;
@@ -409,6 +507,10 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  [result addEntriesFromDictionary:[_store totalsAt:NSDate.date]];
  result[@"lastError"]=_store.lastError.localizedDescription?:(_network.error.length?_network.error:_lastError);
  NSMutableDictionary *vpn=[_nativeVPN.state mutableCopy];vpn[@"supported"]=@(_nativeVPN.supported);vpn[@"phase"]=vpn[@"phase"]?:@"idle";vpn[@"backend"]=_nativeVPN.supported?IH16Backend:@"unavailable";vpn[@"capabilities"]=_nativeVPN.capabilities;vpn[@"binding"]=_vpnBinding?:@{};NSDictionary *pfDiagnostic=IHNativeReadJSON(IH16MisdState);vpn[@"ownPFRules"]=@([pfDiagnostic[@"nonce"] isEqual:(_nativeVPN.nonce?:@"")]&&[pfDiagnostic[@"legacyPrefixCompatibility"] boolValue]);vpn[@"customPFAnchor"]=@NO;vpn[@"privateOffsets"]=@NO;vpn[@"routeTo"]=@NO;vpn[@"userspacePacketRelay"]=@NO;vpn[@"validationScope"]=@"仅以项目记录中实际设备、系统版本与VPN配置的验收为准。";result[@"vpnSharing"]=vpn;
+ if([self usesLiveAutomatic]){
+  result[@"vpnSharing"]=@{@"phase":_liveGateOpen&&[[self effectiveSource] isEqual:@"vpn"]?@"running":([[self effectiveSource] isEqual:@"vpn"]&&_automaticHotspotRequested?@"paused":@"idle"),@"gateOpen":@(_liveGateOpen),@"nonce":_liveNonce?:@"",@"binding":_liveBinding?:@{},@"vpnIPv6":@NO,@"backend":@"native-live-upstream-v1",@"privateOffsets":@NO,@"userspacePacketRelay":@NO,@"error":_lastError?:@""};
+  result[@"automaticSource"]=@{@"active":@YES,@"requested":@(_automaticHotspotRequested),@"wirelessPreserved":@YES,@"phase":_automaticStartFailed?@"failed":_automaticWaitingForUpstream?@"waitingUpstream":(_automaticHotspotRequested&&!_liveGateOpen)?@"switching":@"idle"};
+ }
  result[@"version"]=@IH_BUILD_VERSION;result[@"osVersion"]=[NSProcessInfo processInfo].operatingSystemVersionString;
  result[@"vpnAutoConnect"]=_vpnConnector.state?:@{@"supported":@NO,@"busy":@NO,@"phase":@"idle",@"error":@""};
  result[@"batteryPercent"]=@([_network batteryPercent]);result[@"measuredInterface"]=_measuredInterface?:@"";result[@"statisticsScope"]=@"本月仅包含最近30天；上下行仅累计实际热点内侧接口，含网络协议开销。";
@@ -451,11 +553,12 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   if(sourceChanged||modeChanged)[_network refresh];
   BOOL sharingStopped=IHSharingIsStopped(_network.snapshot[@"sharing"]);
   if(sourceChanged&&(!sharingStopped||_nativeVPN.busy))return [self failure:@"请先关闭热点，等待共享接口清理完成后再更改来源。"];
+  if(modeChanged&&[self usesLiveAutomatic]&&!sharingStopped)return [self failure:@"请先关闭热点，再更改IPv6共享选项。"];
   if(modeChanged&&(_nativeVPN.busy||(!sharingStopped&&[[self effectiveSource] isEqual:@"vpn"])))return [self failure:@"请先关闭VPN热点，再更改IPv6共享选项。"];
   NSDictionary *previous=[_store.config copy];
   if(request[@"config"][@"source"]&&![_store.config[@"source"] isEqual:request[@"config"][@"source"]])_vpnBinding=nil;
   if(![_store updateConfig:request[@"config"] error:&error])return [self failure:error.localizedDescription];
-  if(sourceChanged){[self cancelAutomaticStopTimer];_automaticStopBlocked=NO;_automaticSource=nil;_automaticIdentity=nil;_automaticHotspotRequested=NO;_automaticStartFailed=NO;_automaticWasOn=NO;}
+  if(sourceChanged){[self resetLiveAutomatic];[self cancelAutomaticStopTimer];_automaticStopBlocked=NO;_automaticWaitingForUpstream=NO;_automaticSource=nil;_automaticIdentity=nil;_automaticHotspotRequested=NO;_automaticStartFailed=NO;_automaticWasOn=NO;}
   if(request[@"config"][@"autoVPN"]&&![request[@"config"][@"autoVPN"] boolValue])[_vpnConnector cancel];
   if((request[@"config"][@"source"]||request[@"config"][@"vpnIPv6"])&&![self syncNativeSourcePolicy:&error]){[_store updateConfig:previous error:nil];[self syncNativeSourcePolicy:nil];return [self failure:error.localizedDescription];}
   [self event];return [self status];}
@@ -468,14 +571,15 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
    _vpnBinding=[self currentKernelVPNBinding];if(!_vpnBinding.count&&(![_store.config[@"autoVPN"] boolValue]||!_vpnConnector.supported))return [self failure:@"未找到系统主隧道、实际地址与专属DNS一致的VPN，未启用共享。"];}BOOL wasEnabled=[_store.config[@"enabled"] boolValue];if(![_store updateConfig:@{@"enabled":@YES} error:&error])return [self failure:error.localizedDescription];
   if(![self syncNativeSourcePolicy:&error]){[_store updateConfig:@{@"enabled":@(wasEnabled)} error:nil];[self syncNativeSourcePolicy:nil];return [self failure:error.localizedDescription];}[self event];return [self status];}
  if([command isEqual:@"disable"]){
-  _automaticHotspotRequested=NO;_automaticWasOn=NO;
+  if([self usesLiveAutomatic]){[self closeLiveGate];[self resetLiveAutomatic];[_network setHotspot:NO error:nil];}
+  _automaticHotspotRequested=NO;_automaticWasOn=NO;if(_automaticWaitingForUpstream)_lastError=@"";_automaticWaitingForUpstream=NO;
   [_vpnConnector cancel];
   [self sample];
   if(_nativeVPN.busy||[[self effectiveSource] isEqual:@"vpn"]){if(![_nativeVPN stop:&error])return [self failure:error.localizedDescription];if(![_network setHotspot:NO error:&error])return [self failure:error.localizedDescription];_vpnBinding=nil;[self writeSharingRuntimeEnabled:YES error:nil];}
   if(![self writeSharingRuntimeEnabled:NO error:&error])return [self failure:error.localizedDescription];if(_baseline){if(![_network restoreBaseline:_baseline error:&error])return [self failure:error.localizedDescription];[[NSFileManager defaultManager]removeItemAtPath:journalPath error:nil];_baseline=nil;}
   if(![_store updateConfig:@{@"enabled":@NO} error:&error])return [self failure:error.localizedDescription];[self cancelAutomaticStopTimer];_automaticStopBlocked=NO;[self event];[self record:@"disabled" details:@{}];return [self status];}
  BOOL toggled=[command isEqual:@"toggle"];
- if(toggled){[_network refresh];command=[_network.snapshot[@"hotspotOn"] boolValue]?@"stop":@"start";}
+ if(toggled){[_network refresh];command=[[self networkSnapshot][@"hotspotOn"] boolValue]?@"stop":@"start";}
  if([command isEqual:@"start"]){
   NSDictionary *reply;
   if([_store.config[@"source"] isEqual:@"auto"]){
@@ -489,7 +593,9 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   return reply;
  }
  if([command isEqual:@"stop"]){
-  _automaticHotspotRequested=NO;_automaticWasOn=NO;
+  if([self usesLiveAutomatic]){[self closeLiveGate];[self resetLiveAutomatic];}
+  if([@[@"wifi",@"vpn"] containsObject:[self effectiveSource]])IHRecordIPv6Prefixes();
+  _automaticHotspotRequested=NO;_automaticWasOn=NO;if(_automaticWaitingForUpstream)_lastError=@"";_automaticWaitingForUpstream=NO;
   [_vpnConnector cancel];
   if(_automaticStopping){NSDictionary *reply=[self status];if(toggled&&[reply[@"ok"] boolValue]){NSMutableDictionary *withTarget=[reply mutableCopy];withTarget[@"toggledTo"]=@NO;return withTarget;}return reply;}
   [self sample];_stopRequestedAt=NSDate.date;BOOL vpn=_nativeVPN.busy||[[self effectiveSource] isEqual:@"vpn"];

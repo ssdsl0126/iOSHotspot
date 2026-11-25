@@ -1,4 +1,5 @@
 #import "IHNativeVPN.h"
+#import "IHNetwork.h"
 #import "../common/IHNativeVPNProtocol.h"
 #import "../common/IHNamedVPN16.h"
 #include <notify.h>
@@ -40,6 +41,12 @@
  const char *helper=IH16Helper.UTF8String;
  pid_t pid=[journal[@"pid"] intValue];if(IHNativeProcess(pid,helper)){kill(pid,SIGTERM);while(IHMonotonicTime()<deadline&&IHNativeProcess(pid,helper))usleep(100000);if(IHNativeProcess(pid,helper))return [self fail:@"前一次原生 VPN 会话仍在退出，禁止叠加新会话。" error:error];}
  if(!IHNativeReadJSON(IHNativeJournalPath))return YES;
+ // 后台被强制结束时无法执行自己的无线清理；恢复不能等上层stop成功后才关热点。
+ // 共享接口仍工作时先保持转发阻断，使用同一停止期限补齐无线关闭，再恢复基线。
+ if(!IH16SharingStopped()){
+  IHNetwork *radio=[[IHNetwork alloc]initForHotspotControl];
+  if(![radio stopHotspotUntil:deadline error:error])return NO;
+ }
  for(NSDictionary *entry in journal[@"ipv6Aliases"]){NSString *name=entry[@"interface"],*address=entry[@"address"];if(IHNativeInterfaceName(name)&&if_nametoindex(name.UTF8String)==[entry[@"index"] unsignedIntValue]&&IH16HasIPv6Address(name,address)&&!IHNativeIfconfigUntil(@[name,@"inet6",address,@"-alias"],deadline,error))return NO;}
  NSString *bridge=journal[@"bridge"];if(IHNativeInterfaceName(bridge)&&if_nametoindex(bridge.UTF8String)&&!IH16SharingStopped())return [self fail:@"前一次原生网桥仍未释放，已阻断转发；保留恢复日志。" error:error];
  int first=[journal[@"baseline4"] intValue],second=[journal[@"baseline6"] intValue];

@@ -1,6 +1,7 @@
 #import "IHNetwork.h"
 #import "../common/IHNamedVPN16.h"
 #import "../common/IHVPNStartup.h"
+#import "../common/IHIPv6Handoff.h"
 #include <notify.h>
 #include <arpa/inet.h>
 #include <os/lock.h>
@@ -13,7 +14,7 @@ static NSString *prefix,*bridgeName,*failure;
 static NSArray<NSString*> *bridgeNames;
 static NSMutableArray<NSDictionary*> *ipv6Aliases;
 static BOOL journal(void);
-static double startupAt,radioRequestedAt,radioReturnedAt,readyAt;
+static double startupAt,radioRequestedAt,radioReturnedAt,readyAt,raGateReadySince;
 static double monotonicTime(void){struct timespec value;clock_gettime(CLOCK_MONOTONIC,&value);return value.tv_sec+value.tv_nsec/1e9;}
 static NSDictionary *currentSession(void){os_unfair_lock_lock(&stateLock);NSDictionary *value=session;os_unfair_lock_unlock(&stateLock);return value;}
 static NSString *currentFailure(void){os_unfair_lock_lock(&stateLock);NSString *value=failure;os_unfair_lock_unlock(&stateLock);return value;}
@@ -42,6 +43,8 @@ static _Atomic bool ending=false,gateOpen=false,controlActive=false,userStopRequ
 static NSDate *startedAt,*pausedAt;
 static BOOL started;
 static NSUInteger startupRetries;
+static NSUInteger forwardingRepairs;
+static NSTimeInterval forwardingRepairedAt;
 static NSDictionary *authorizationFailure,*validationFailure;
 static SCDynamicStoreRef(*createStore)(CFAllocatorRef,CFStringRef,SCDynamicStoreCallBack,SCDynamicStoreContext*);
 static Boolean(*setKeys)(SCDynamicStoreRef,CFArrayRef,CFArrayRef),(*setQueue)(SCDynamicStoreRef,dispatch_queue_t);
@@ -54,7 +57,7 @@ static void loadSCFunctions(void){
  });
 }
 
-static void blockForwarding(void){IHNativeSetForwarding(AF_INET,0);IHNativeSetForwarding(AF_INET6,0);atomic_store(&gateOpen,false);}
+static void blockForwarding(void){IHNativeSetForwarding(AF_INET,0);IHNativeSetForwarding(AF_INET6,0);atomic_store(&gateOpen,false);os_unfair_lock_lock(&stateLock);raGateReadySince=0;os_unfair_lock_unlock(&stateLock);}
 static BOOL ownerValid(void){
  NSDictionary *current=currentSession();
  NSDictionary *readFailure=nil,*runtime=IHNativeReadJSONChecked(IHSourceRuntimePath,&readFailure);
@@ -87,11 +90,14 @@ static BOOL publish(NSString *phase,BOOL radioReady){
  NSString *bName=bridgeName?:@"",*pfx=prefix?:@"",*fail=failure?:@"";
  NSArray *bNames=bridgeNames?:@[];
  double tStart=startupAt,tReq=radioRequestedAt,tRet=radioReturnedAt,tReady=readyAt;
- NSUInteger retries=startupRetries;
+ NSUInteger retries=startupRetries,repairs=forwardingRepairs;
+ NSTimeInterval repairedAt=forwardingRepairedAt;
  os_unfair_lock_unlock(&stateLock);
  NSDictionary *value=@{@"backend":IH16Backend,@"phase":phase,@"pid":@(getpid()),@"parentPID":current[@"parentPID"],@"nonce":current[@"nonce"],@"radioReady":@(radioReady),@"gateOpen":@(atomic_load(&gateOpen)),@"vpnIPv6":@(IHNativeIPv6Enabled(current)),@"bridge":bName,@"bridges":bNames,@"bridgeIndex":@(bName.length?if_nametoindex(bName.UTF8String):0),@"prefix":pfx,@"moves":@[],@"error":fail,@"time":@(NSDate.date.timeIntervalSince1970)};
  NSMutableDictionary *record=[value mutableCopy];record[@"startupTimingMs"]=@{@"initialization":@(tReq>0?(tReq-tStart)*1000:0),@"radioRequest":@(tRet>0?(tRet-tReq)*1000:0),@"ready":@(tReady>0?(tReady-tStart)*1000:0)};
  record[@"startupAttempts"]=@(retries+1);if(authFail)record[@"authorizationFailure"]=authFail;if(valFail)record[@"validationFailure"]=valFail;
+ record[@"forwardingRepairs"]=@(repairs);record[@"forwardingRepairedAt"]=@(repairedAt);
+ record[@"kernelForwarding4"]=@(IHKernelForwarding(AF_INET));record[@"kernelForwarding6"]=@(IHKernelForwarding(AF_INET6));
  BOOL okay=IHNativeWriteRuntimeJSON(IHNativeStatePath,record);
  BOOL active=atomic_load(&controlActive)&&ownerValid();
  os_unfair_lock_lock(&controlLock);
@@ -100,6 +106,14 @@ static BOOL publish(NSString *phase,BOOL radioReady){
  notify_post(IHNativeNotification);return okay;
 }
 static void releaseHeldRA(void){
+ // 门控第一次打开后SC仍可能重发VPN配置。持续稳定一秒再放行，
+ // 避免rtadvd在短暂的forwarding=0窗口启动并永久退出。
+ // 清理阶段必须直接解除挂起，让原生SIGTERM处理能够完成。
+ if(!atomic_load(&ending)){
+  BOOL ready=atomic_load(&gateOpen)&&validVPN()&&IHKernelForwarding(AF_INET)==1&&IHKernelForwarding(AF_INET6)==1;
+  os_unfair_lock_lock(&stateLock);BOOL settled=IHVPNRAStartupSettled(&raGateReadySince,monotonicTime(),ready);os_unfair_lock_unlock(&stateLock);
+  if(!settled)return;
+ }
  NSDictionary *current=currentSession();
  NSDictionary *diagnostic=IHNativeReadJSON(IH16MisdState);if(![diagnostic[@"nonce"] isEqual:current[@"nonce"]])return;
  for(NSNumber *pid in diagnostic[@"heldRA"])if(IHNativeProcess(pid.intValue,"rtadvd"))kill(pid.intValue,SIGCONT);
@@ -124,13 +138,23 @@ static void checkVPN(void){
  os_unfair_lock_lock(&stateLock);BOOL isStarted=started;NSDate *sAt=startedAt,*pAt=pausedAt;os_unfair_lock_unlock(&stateLock);
  if(validVPN()){
   if(isStarted&&ipv6&&!ensureIPv6Gateways()){requestStop(@"无法维护本轮IPv6网关，已关闭共享。");return;}
-  if(pAt){
+  int actual4=IHKernelForwarding(AF_INET),actual6=IHKernelForwarding(AF_INET6);
+  if(actual4<0||actual6<0){requestStop(@"无法读取内核转发状态，已关闭共享。");return;}
+  // 系统的迟到清理也会写转发开关，不能只依赖本进程的暂停标记。
+  // 仅已启动且完整授权、地址及路由校验通过的本轮会话允许恢复。
+  BOOL drift=actual4!=1||actual6!=(ipv6?1:0);
+  if(isStarted&&(pAt||drift||!atomic_load(&gateOpen))){
+   if(atomic_load(&ending)||!ownerValid())return;
+   os_unfair_lock_lock(&stateLock);raGateReadySince=0;os_unfair_lock_unlock(&stateLock);
    if(IHNativeSetForwarding(AF_INET,1)||IHNativeSetForwarding(AF_INET6,ipv6?1:0)){requestStop(@"无法恢复本会话的内核转发门控。");return;}
+   if(IHKernelForwarding(AF_INET)!=1||IHKernelForwarding(AF_INET6)!=(ipv6?1:0)){requestStop(@"内核转发恢复后的读回不匹配，已关闭共享。");return;}
    atomic_store(&gateOpen,true);
-   os_unfair_lock_lock(&stateLock);pausedAt=nil;os_unfair_lock_unlock(&stateLock);
+   os_unfair_lock_lock(&stateLock);pausedAt=nil;if(drift&&!pAt){forwardingRepairs++;forwardingRepairedAt=NSDate.date.timeIntervalSince1970;}os_unfair_lock_unlock(&stateLock);
    if(!publish(@"running",YES)){requestStop(@"无法保存VPN转发状态，已关闭共享。");return;}
-   if(ipv6)releaseHeldRA();
-  }return;
+  }
+  // 每秒兜底检查也负责放行已稳定的RA，不依赖恰好收到一次就绪事件。
+  if(isStarted&&ipv6)releaseHeldRA();
+  return;
  }
  blockForwarding();
  BOOL owner=ownerValid();unsigned actualIndex=if_nametoindex([current[@"binding"][@"interface"] UTF8String]);
@@ -187,6 +211,7 @@ static BOOL journal(void){
  return IHNativeWriteJSON(IHNativeJournalPath,@{@"backend":IH16Backend,@"pid":@(getpid()),@"parentPID":current[@"parentPID"],@"nonce":current[@"nonce"],@"baseline4":@(baseline4),@"baseline6":@(baseline6),@"bridge":bName,@"ipv6Aliases":aliases,@"moves":@[]});
 }
 static void cleanup(void){
+ IHRecordIPv6Prefixes();
  double deadline=IHMonotonicTime()+IHVPNCleanupTimeout;
  atomic_store(&controlActive,false);blockForwarding();publish(@"stopping",NO);
  // 先解除本会话的启动挂起，确保系统的SIGTERM清理可以执行。
@@ -274,7 +299,7 @@ static void runSession(void){@autoreleasepool{
   __block BOOL opened=NO;
   while(!opened&&!atomic_load(&ending)&&deadline.timeIntervalSinceNow>0){
    dispatch_sync(watchQueue,^{
-    if(validVPN()&&!IHNativeSetForwarding(AF_INET,1)&&!IHNativeSetForwarding(AF_INET6,ipv6?1:0)){
+    if(validVPN()&&!IHNativeSetForwarding(AF_INET,1)&&!IHNativeSetForwarding(AF_INET6,ipv6?1:0)&&IHKernelForwarding(AF_INET)==1&&IHKernelForwarding(AF_INET6)==(ipv6?1:0)){
      atomic_store(&gateOpen,true);
      double nowMono=monotonicTime();
      os_unfair_lock_lock(&stateLock);started=YES;readyAt=nowMono;os_unfair_lock_unlock(&stateLock);

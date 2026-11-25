@@ -1,5 +1,8 @@
 #import "../common/IHNamedVPN16.h"
 #import "WiFiPrefix.h"
+#import "../common/IHLiveSharing.h"
+#import "../common/IHIPv6Handoff.h"
+#import "../common/IHRAStartup.h"
 #include <xpc/xpc.h>
 #include <sys/ioctl.h>
 #include <notify.h>
@@ -18,6 +21,8 @@ static Boolean (*originalCommit)(void*,uintptr_t,uintptr_t,void*);
 static Boolean (*notifyValue)(SCDynamicStoreRef,CFStringRef);
 static NSMutableDictionary *callbacks,*ruleSessions,*diagnostic;
 static NSMutableSet *deferred;
+static NSMutableSet<NSNumber*> *liveHeldRA;
+static dispatch_source_t liveRATimer;
 static BOOL ready,familyGuardReady;
 // 参数仅按Objective-C方法传递；不解引用系统私有结构。
 static void (*originalConvertStatus)(id,SEL,void*,id);
@@ -88,7 +93,7 @@ static void updateDiagnostic(NSDictionary *session,NSDictionary *values){
  @synchronized(diagnostic){
   if(session&&[diagnostic[@"nonce"] isEqual:session[@"nonce"]]){BOOL changed=NO;for(NSString *key in values)if(![diagnostic[key] isEqual:values[key]]){changed=YES;break;}if(!changed)return;}
   if(session&&![(diagnostic[@"nonce"]?:@"") isEqual:session[@"nonce"]]){[diagnostic removeAllObjects];diagnostic[@"nonce"]=session[@"nonce"];diagnostic[@"heldRA"]=@[];}
-  [diagnostic addEntriesFromDictionary:values];diagnostic[@"build"]=IH16Backend;diagnostic[@"packageVersion"]=@(IH_BUILD_VERSION);diagnostic[@"sourcePolicyBuild"]=@(IHSourcePolicyBuild);diagnostic[@"ready"]=@(ready);diagnostic[@"legacyHooksReady"]=@(ready);diagnostic[@"familyGuardReady"]=@(familyGuardReady);diagnostic[@"vpnUpstreamReady"]=@(vpnUpstreamReady);diagnostic[@"wifiPrefixReady"]=@(IHWiFiPrefixIsReady());diagnostic[@"vpnIPv6PolicyVersion"]=@1;diagnostic[@"pid"]=@(getpid());diagnostic[@"time"]=@(NSDate.date.timeIntervalSince1970);if(IHNativeWriteRuntimeJSON(IH16MisdState,diagnostic))notify_post(IH16ReadyNotification);
+  [diagnostic addEntriesFromDictionary:values];diagnostic[@"build"]=IH16Backend;diagnostic[@"packageVersion"]=@(IH_BUILD_VERSION);diagnostic[@"sourcePolicyBuild"]=@(IHSourcePolicyBuild);diagnostic[@"ready"]=@(ready);diagnostic[@"legacyHooksReady"]=@(ready);diagnostic[@"familyGuardReady"]=@(familyGuardReady);diagnostic[@"vpnUpstreamReady"]=@(vpnUpstreamReady);diagnostic[@"wifiPrefixReady"]=@(IHWiFiPrefixIsReady());diagnostic[@"liveSwitchReady"]=@(IHWiFiPrefixIsReady()&&familyGuardReady&&liveRATimer!=nil);diagnostic[@"vpnIPv6PolicyVersion"]=@1;diagnostic[@"pid"]=@(getpid());diagnostic[@"time"]=@(NSDate.date.timeIntervalSince1970);if(IHNativeWriteRuntimeJSON(IH16MisdState,diagnostic))notify_post(IH16ReadyNotification);
  }
 }
 // VPN上游不依赖蜂窝认证；只在本轮授权、隧道地址/DNS及路由全部匹配时适配。
@@ -178,12 +183,18 @@ static CFPropertyListRef copyValue(SCDynamicStoreRef store,CFStringRef key){@aut
 }}
 static int forwardingSysctl(int *name,u_int count,void *old,size_t *oldSize,void *value,size_t size){
  if(count==4&&value&&size==sizeof(int)&&*(int*)value==1&&name[0]==CTL_NET&&name[3]==1&&((name[1]==AF_INET&&name[2]==0)||(name[1]==AF_INET6&&name[2]==41))){
+  NSDictionary *live=IHLiveRuntime();if(live&&!IHLiveGateAllows(live,name[1])){int zero=0;return originalSysctl(name,count,old,oldSize,&zero,sizeof(zero));}
   NSDictionary *policy=IHNativeFamilyPolicySession();if(name[1]==AF_INET6&&policy&&!IHNativeIPv6Enabled(policy)){int zero=0;return originalSysctl(name,count,old,oldSize,&zero,sizeof(zero));}
   NSDictionary *session=IH16ActiveSession();NSDictionary *state=session?IHNativeReadJSON(IHNativeStatePath):nil;if(session&&![state[@"gateOpen"] boolValue]){int zero=0;return originalSysctl(name,count,old,oldSize,&zero,sizeof(zero));}
  }size_t capacity=oldSize?*oldSize:0;int result=originalSysctl(name,count,old,oldSize,value,size);
  if(!result&&!value)IHWiFiPrefixFilter(name,count,old,oldSize,capacity);return result;
 }
 static int forwardingByName(const char *name,void *old,size_t *oldSize,void *value,size_t size){
+ if(name&&value&&size==sizeof(int)&&*(int*)value==1&&(!strcmp(name,"net.inet.ip.forwarding")||!strcmp(name,"net.inet6.ip6.forwarding"))){
+  NSDictionary *live=IHLiveRuntime();int family=!strcmp(name,"net.inet.ip.forwarding")?AF_INET:AF_INET6;
+  if(live&&!IHLiveGateAllows(live,family)){int zero=0;return originalByName(name,old,oldSize,&zero,sizeof(zero));}
+ }
+
  if(name&&!strcmp(name,"net.inet6.ip6.forwarding")&&value&&size==sizeof(int)&&*(int*)value==1){NSDictionary *session=IHNativeFamilyPolicySession();if(session&&!IHNativeIPv6Enabled(session)){int zero=0;return originalByName(name,old,oldSize,&zero,sizeof(zero));}}
  return originalByName(name,old,oldSize,value,size);
 }
@@ -218,37 +229,73 @@ static BOOL adaptRAConfiguration(NSDictionary *session,BOOL *adapted){
  if(fchown(fd,st.st_uid,st.st_gid)||fchmod(fd,st.st_mode&0777)||fsync(fd))okay=NO;close(fd);
  if(okay&&rename(temporary.fileSystemRepresentation,path.fileSystemRepresentation)==0)return YES;unlink(temporary.fileSystemRepresentation);return NO;
 }
+static void reconcileLiveRA(void){@autoreleasepool{
+ @synchronized(liveHeldRA){if(!liveHeldRA.count){dispatch_source_set_timer(liveRATimer,DISPATCH_TIME_FOREVER,DISPATCH_TIME_FOREVER,0);return;}}
+ NSDictionary *live=IHLiveRuntime(),*raw=IHNativeReadJSON(IHSourceRuntimePath);
+ BOOL withdrawn=(raw&&(![raw[@"enabled"] boolValue]||![raw[@"liveSwitch"] isEqual:@1]))||[IHKernelVPNStore(@"com.apple.MobileInternetSharing")[@"UState"] isEqual:@1022];
+ BOOL release=withdrawn||(IHLiveGateAllows(live,AF_INET6)&&IHKernelForwarding(AF_INET6)==1),changed=NO;NSArray *remaining=nil;
+ @synchronized(liveHeldRA){
+  for(NSNumber *number in liveHeldRA.allObjects){
+   pid_t pid=number.intValue;
+   if(!IHRAIsOwnedActiveChild(pid)||!IHNativeProcess(pid,"rtadvd")){[liveHeldRA removeObject:number];changed=YES;continue;}
+   // 授权撤回时交回原生清理；有效会话只在严格IPv6门控及内核读回均通过后运行。
+   if(release&&!kill(pid,SIGCONT)){[liveHeldRA removeObject:number];changed=YES;}
+  }
+  if(changed)remaining=liveHeldRA.allObjects;
+  if(!liveHeldRA.count)dispatch_source_set_timer(liveRATimer,DISPATCH_TIME_FOREVER,DISPATCH_TIME_FOREVER,0);
+ }
+ if(changed)updateDiagnostic(nil,@{@"liveHeldRA":remaining});
+}}
 static int spawnProcess(pid_t *pid,const char *path,const posix_spawn_file_actions_t *actions,const posix_spawnattr_t *attributes,char *const *argv,char *const *environment){@autoreleasepool{
  if(path&&!strcmp(path,"/usr/sbin/rtadvd")&&!IHWiFiPrefixPrepareRA())return EINVAL;
+ NSDictionary *live=path&&!strcmp(path,"/usr/sbin/rtadvd")?IHLiveRuntime():nil;
+ if(live&&!IHLiveGateAllows(live,AF_INET6)){
+  if(!liveRATimer)return EINVAL;
+  if(!IHPrepareIPv6HandoffRA())return EINVAL;
+  pid_t localPID=0;pid_t *targetPID=pid?:&localPID;
+  int code=IHSpawnSuspendedRA(originalSpawn,targetPID,path,actions,attributes,argv,environment);
+  if(!code&&*targetPID>1){NSArray *pids;@synchronized(liveHeldRA){[liveHeldRA addObject:@(*targetPID)];pids=liveHeldRA.allObjects;dispatch_source_set_timer(liveRATimer,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),100*NSEC_PER_MSEC,10*NSEC_PER_MSEC);}updateDiagnostic(nil,@{@"liveHeldRA":pids});reconcileLiveRA();}
+  return code;
+ }
  NSDictionary *session=path&&!strcmp(path,"/usr/sbin/rtadvd")?IH16ActiveSession():nil;
- if(!session||!IHNativeIPv6Enabled(session))return originalSpawn(pid,path,actions,attributes,argv,environment);
+ if(!session||!IHNativeIPv6Enabled(session)){
+  NSDictionary *runtime=path&&!strcmp(path,"/usr/sbin/rtadvd")?IHNativeReadJSON(IHSourceRuntimePath):nil;
+  if([runtime[@"enabled"] boolValue]&&[runtime[@"source"] isEqual:@"wifi"]&&!IHPrepareIPv6HandoffRA())return EINVAL;
+  return originalSpawn(pid,path,actions,attributes,argv,environment);
+ }
  BOOL adapted=NO;if(!adaptRAConfiguration(session,&adapted)){updateDiagnostic(session,@{@"raConfigurationReady":@NO,@"raConfigurationError":@"无法适配本轮IPv6通告配置"});return EINVAL;}
  if(!adapted)return originalSpawn(pid,path,actions,attributes,argv,environment);
- NSDictionary *initialState=IHNativeReadJSON(IHNativeStatePath);
- if([initialState[@"nonce"] isEqual:session[@"nonce"]]&&[initialState[@"gateOpen"] boolValue]){int code=originalSpawn(pid,path,actions,attributes,argv,environment);updateDiagnostic(session,@{@"raConfigurationReady":@(code==0)});return code;}
- posix_spawnattr_t own;if(posix_spawnattr_init(&own))return EINVAL;
- short flags=0;int code=0;
- if(attributes){
-  code=posix_spawnattr_getflags(attributes,&flags);
-  sigset_t sigdefault,sigmask;pid_t pgroup=0;
-  if(!code&&(flags&POSIX_SPAWN_SETSIGDEF)){code=posix_spawnattr_getsigdefault(attributes,&sigdefault);if(!code)code=posix_spawnattr_setsigdefault(&own,&sigdefault);}
-  if(!code&&(flags&POSIX_SPAWN_SETSIGMASK)){code=posix_spawnattr_getsigmask(attributes,&sigmask);if(!code)code=posix_spawnattr_setsigmask(&own,&sigmask);}
-  if(!code&&(flags&POSIX_SPAWN_SETPGROUP)){code=posix_spawnattr_getpgroup(attributes,&pgroup);if(!code)code=posix_spawnattr_setpgroup(&own,pgroup);}
- }
- if(!code)code=posix_spawnattr_setflags(&own,flags|POSIX_SPAWN_START_SUSPENDED);
+ if(!IHPrepareIPv6HandoffRA()){updateDiagnostic(session,@{@"raConfigurationReady":@NO,@"raConfigurationError":@"无法更新旧IPv6前缀退役通告"});return EINVAL;}
+ // 本轮所有RA启动都交给后台的持续稳定校验，不能凭一次gateOpen快照直接运行。
  pid_t localPID=0;pid_t *targetPID=pid?:&localPID;
- if(!code)code=originalSpawn(targetPID,path,actions,&own,argv,environment);
- posix_spawnattr_destroy(&own);
+ int code=IHSpawnSuspendedRA(originalSpawn,targetPID,path,actions,attributes,argv,environment);
  if(!code&&*targetPID>1){
   @synchronized(diagnostic){NSMutableArray *pids=[([diagnostic[@"nonce"] isEqual:session[@"nonce"]]?(diagnostic[@"heldRA"]?:@[]):@[]) mutableCopy];[pids addObject:@(*targetPID)];updateDiagnostic(session,@{@"heldRA":pids,@"raConfigurationReady":@YES});}
-  NSDictionary *latestState=IHNativeReadJSON(IHNativeStatePath);
-  if(([latestState[@"nonce"] isEqual:session[@"nonce"]]&&[latestState[@"gateOpen"] boolValue])||![IH16ActiveSession()[@"nonce"] isEqual:session[@"nonce"]]){
+  // 授权撤回后立即解除挂起供系统清理；活动会话由后台统一放行。
+  if(![IH16ActiveSession()[@"nonce"] isEqual:session[@"nonce"]]){
    if(IHNativeProcess(*targetPID,"rtadvd"))kill(*targetPID,SIGCONT);
   }
  }
  return code;
 }}
 static Boolean addRule(void *user,uintptr_t position,xpc_object_t rule){
+ @autoreleasepool{
+  NSDictionary *live=IHLiveRuntime();
+  if(live&&rule&&xpc_get_type(rule)==XPC_TYPE_DICTIONARY&&xpc_dictionary_get_uint64(rule,"action")==4&&xpc_dictionary_get_uint64(rule,"family")==AF_INET){
+   const char *name=xpc_dictionary_get_string(rule,"interface");xpc_object_t from=xpc_dictionary_get_value(rule,"from");
+   const char *source=from&&xpc_get_type(from)==XPC_TYPE_DICTIONARY?xpc_dictionary_get_string(from,"address-number"):NULL;
+   if(name&&source&&[@(name) isEqual:live[@"upstream"]]){
+    Boolean accepted=originalAddRule(user,position,rule);
+    if(accepted)@synchronized(ruleSessions){
+     NSString *key=ruleKey(user,position);NSMutableDictionary *entry=[ruleSessions[key] mutableCopy]?:[NSMutableDictionary new];
+     if(![entry[@"liveNonce"] isEqual:live[@"liveNonce"]])[entry removeAllObjects];
+     entry[@"liveNonce"]=live[@"liveNonce"];entry[@"liveUpstream"]=live[@"upstream"];
+     NSMutableSet *sources=[NSMutableSet setWithArray:entry[@"liveSources"]?:@[]];[sources addObject:@(source)];entry[@"liveSources"]=sources.allObjects;ruleSessions[key]=entry;
+    }
+    return accepted;
+   }
+  }
+ }
  @autoreleasepool{NSDictionary *session=IH16ActiveSession();
  if(rule&&xpc_get_type(rule)==XPC_TYPE_DICTIONARY&&(prefixBlockRule(rule,session)||prefixPassRule(rule,session))){
   BOOL block=prefixBlockRule(rule,session);NSString *internal=@(xpc_dictionary_get_string(rule,"interface")),*prefix=IH16BridgePrefix(session,internal);if(!prefix.length)return false;
@@ -282,12 +329,15 @@ static Boolean addRule(void *user,uintptr_t position,xpc_object_t rule){
 static Boolean commitRules(void *user,uintptr_t transaction,uintptr_t flags,void *completion){
  Boolean accepted=originalCommit(user,transaction,flags,completion);
  @autoreleasepool{NSDictionary *session=IH16ActiveSession(),*entry;@synchronized(ruleSessions){NSString *key=ruleKey(user,transaction);entry=ruleSessions[key];[ruleSessions removeObjectForKey:key];}
+  NSDictionary *live=IHLiveRuntime();
+  if(accepted&&live&&[entry[@"liveNonce"] isEqual:live[@"liveNonce"]]&&[entry[@"liveUpstream"] isEqual:live[@"upstream"]])
+   IHLiveRecordState(live,@{@"nat44Committed":@YES,@"natSources":entry[@"liveSources"]?:@[]});
   if(accepted&&session&&[entry[@"nonce"] isEqual:session[@"nonce"]]){NSMutableDictionary *values=[NSMutableDictionary new];if([entry[@"nat44"] boolValue])values[@"nat44Committed"]=@YES;if([entry[@"nat66"] boolValue])values[@"nat66Committed"]=@YES;if([entry[@"prefixCompatibility"] boolValue])values[@"legacyPrefixCompatibility"]=@YES;updateDiagnostic(session,values);}
  }return accepted;
 }
 __attribute__((constructor))static void install(void){@autoreleasepool{
  if(strcmp(NSProcessInfo.processInfo.processName.UTF8String,"misd"))return;
- callbacks=[NSMutableDictionary new];ruleSessions=[NSMutableDictionary new];diagnostic=[NSMutableDictionary new];deferred=[NSMutableSet new];
+ callbacks=[NSMutableDictionary new];ruleSessions=[NSMutableDictionary new];diagnostic=[NSMutableDictionary new];deferred=[NSMutableSet new];liveHeldRA=[NSMutableSet new];
  void(*hook)(void*,void*,void**)=dlsym(RTLD_DEFAULT,"MSHookFunction");if(!hook){void *library=dlopen(IHJailbreakPath(@"/usr/lib/libsubstrate.dylib").fileSystemRepresentation,RTLD_NOW);if(library)hook=dlsym(library,"MSHookFunction");}
  struct{const char *name;void *replacement;void **original;} entries[]={
   {"SCDynamicStoreCreate",createStore,(void**)&originalCreate},{"SCDynamicStoreSetNotificationKeys",notificationKeys,(void**)&originalKeys},{"SCDynamicStoreCopyValue",copyValue,(void**)&originalCopy},
@@ -300,6 +350,10 @@ __attribute__((constructor))static void install(void){@autoreleasepool{
  if(familyGuardReady)for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);i++)if(!strcmp(entries[i].name,"sysctl")||!strcmp(entries[i].name,"sysctlbyname")){hook(dlsym(RTLD_DEFAULT,entries[i].name),entries[i].replacement,entries[i].original);if(!*entries[i].original)familyGuardReady=NO;}
  ready=ready&&familyGuardReady;
  if(ready)for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);i++)if(strcmp(entries[i].name,"sysctl")&&strcmp(entries[i].name,"sysctlbyname")){hook(dlsym(RTLD_DEFAULT,entries[i].name),entries[i].replacement,entries[i].original);if(!*entries[i].original)ready=NO;}
- if(ready){IHWiFiPrefixInstall();vpnUpstreamReady=installVPNUpstream();}
+ if(ready){
+  IHWiFiPrefixInstall();vpnUpstreamReady=installVPNUpstream();
+  liveRATimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_queue_create("com.newbie.ioshotspot.live-ra",DISPATCH_QUEUE_SERIAL));
+  if(liveRATimer){dispatch_source_set_timer(liveRATimer,DISPATCH_TIME_FOREVER,DISPATCH_TIME_FOREVER,0);dispatch_source_set_event_handler(liveRATimer,^{reconcileLiveRA();});dispatch_resume(liveRATimer);}
+ }
  updateDiagnostic(nil,@{@"missingLegacySymbols":missing});
 }}

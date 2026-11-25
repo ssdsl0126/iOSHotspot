@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "../common/IHNativeVPNProtocol.h"
 #import "../common/IHNamedVPN16.h"
+#import "../common/IHLiveSharing.h"
 #include <notify.h>
 #include <xpc/xpc.h>
 #include <dlfcn.h>
@@ -80,6 +81,8 @@ static BOOL IHUpstreamReady(NSString *name){
  }
  freeifaddrs(head);return ready;
 }
+#import "WiFiRank.h"
+#import "WiFiAutoJoin.h"
 static Boolean IHStart(void *client,const char *external,int mode,unsigned int bridge,xpc_object_t parameters){
  @autoreleasepool{
   if(!IHOriginalStart)return false;
@@ -98,6 +101,16 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   NSString *source=runtime[@"source"];
   if([source isKindOfClass:NSString.class]&&[source isEqual:@"cellular"])return IHOriginalStart(client,external,mode,bridge,parameters);
   NSString *upstream=runtime[@"upstream"];
+  if([runtime[@"liveSwitch"] isEqual:@1]){
+   NSDictionary *live=IHLiveRuntime(),*misd=IHNativeReadJSON(IH16MisdState);
+   if(!live||!IHLiveIdentityReady(live)||![misd[@"liveSwitchReady"] isEqual:@YES]||![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]){
+    IHWriteDiagnostic(source,@(internal),original,@"",@"liveUpstreamNotReady");return false;
+   }
+   xpc_object_t copy=xpc_copy(parameters);xpc_dictionary_set_value(copy,"nat66Param",NULL);
+   // 保留原生PDP外部对象，由具名上游通知更新它；不将会话固定到某个旧utun。
+   Boolean accepted=IHOriginalStart(client,NULL,201,bridge,copy);
+   IHWriteDiagnostic(source,@(internal),original,live[@"upstream"],accepted?@"accepted":@"rejected");return accepted;
+  }
   // 仅用已实测的系统原生路由/NAT；不创建PF规则、不route-to、不搬运报文。
   if([source isKindOfClass:NSString.class]&&[source isEqual:@"vpn"]){
    if(![runtime[@"kernelBackendVersion"] isEqual:@4]){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"legacyAuthorizationVersionRejected");return false;}
@@ -143,6 +156,7 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   if(![source isKindOfClass:NSString.class]||![source isEqual:@"wifi"]||!IHValidInterface(upstream)||![upstream isEqual:@"en0"]||!IHUpstreamReady(upstream)){
    IHWriteDiagnostic([source isKindOfClass:NSString.class]&&[@[@"wifi",@"vpn",@"cellular"] containsObject:source]?source:@"",@"ap1",original,@"",@"upstreamRejected");return false;
   }
+  if(wifi&&!IHWiFiRankInstalled){IHWriteDiagnostic(@"wifi",@(internal),original,@"",@"wifiRankHookNotReady");return false;}
   // 由misd的具名Wi-Fi控制面固定en0，进入原生前缀共享分支，不激活蜂窝。
   NSDictionary *misd=IHNativeReadJSON(IH16MisdState);
   if(![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]||![misd[@"wifiPrefixReady"] boolValue]||!IHNativeProcess([misd[@"pid"] intValue],"misd")){IHWriteDiagnostic(@"wifi",@(internal),original,@"",@"nativeWiFiPrefixNotReady");return false;}
@@ -164,6 +178,7 @@ __attribute__((constructor)) static void IHInstallSourceHook(void){
   void (*hook)(void*,void*,void**)=dlsym(RTLD_DEFAULT,"MSHookFunction");
   if(!hook){void *substrate=dlopen(IHJailbreakPath(@"/usr/lib/libsubstrate.dylib").fileSystemRepresentation,RTLD_NOW);if(substrate)hook=dlsym(substrate,"MSHookFunction");}
   if(!hook){IHWriteDiagnostic(@"",@"",@"",@"",@"hookRuntimeUnavailable");return;}
+  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiAutoJoin();}
   hook(target,(void*)&IHStart,(void**)&IHOriginalStart);IHHookInstalled=IHOriginalStart!=NULL;
   IHWriteDiagnostic(@"",@"",@"",@"",IHHookInstalled?@"ready":@"hookInstallFailed");
  }

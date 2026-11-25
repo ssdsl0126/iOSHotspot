@@ -8,6 +8,13 @@ static inline BOOL IHVPNStartupSettled(double *since,double now,BOOL ready) {
  return now-*since>=0.3;
 }
 
+// RA子进程启动时会读取全局IPv6转发，需跨过VPN配置重发引起的短暂暂停。
+static inline BOOL IHVPNRAStartupSettled(double *since,double now,BOOL ready) {
+ if(!ready){*since=0;return NO;}
+ if(*since<=0)*since=now;
+ return now-*since>=1.0;
+}
+
 // 仅重试本轮明确被来源模块拒绝的初始化，不重试旧会话或未知失败。
 static inline BOOL IHVPNStartupRetryAllowed(NSDictionary *diagnostic,NSString *nonce,NSTimeInterval requestedAt,NSUInteger retries) {
  return retries<2&&nonce.length&&[diagnostic[@"sessionNonce"] isEqual:nonce]&&

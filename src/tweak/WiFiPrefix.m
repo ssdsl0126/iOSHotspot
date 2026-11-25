@@ -1,4 +1,6 @@
 #import "WiFiPrefix.h"
+#import "../common/IHLiveSharing.h"
+#include <notify.h>
 #import "../common/IHNativeVPNProtocol.h"
 #import "../common/IHWiFiPrefixProtocol.h"
 #include <objc/runtime.h>
@@ -15,6 +17,7 @@ typedef void (*IHWiFiEventCallback)(int,const IHWiFiTetherStatus *,void *);
 @property(nonatomic) void *argument;
 @property(nonatomic,strong) dispatch_queue_t queue;
 @property(nonatomic) unsigned interfaceIndex;
+@property(nonatomic,copy) NSString *interfaceName,*liveNonce;
 @end
 @implementation IHWiFiPrefixOwner @end
 
@@ -39,6 +42,8 @@ static void (*pcapClose)(IHWiFiPcap*);
 static NSObject *stateLock;
 static IHWiFiPrefixOwner *owner;
 static BOOL ready,retiredRegistration;
+static int liveToken=-1;
+static dispatch_source_t liveWatchdog;
 static dispatch_queue_t monitorQueue;
 static NSMutableArray<IHWiFiPrefixCapture*> *captures;
 static NSMutableDictionary<NSData*,NSNumber*> *groups;
@@ -56,6 +61,12 @@ static BOOL wifiPolicy(void){
  struct stat file;struct timeval boot={0};size_t size=sizeof(boot);int mib[]={CTL_KERN,KERN_BOOTTIME};
  return !lstat(IHSourceRuntimePath.fileSystemRepresentation,&file)&&!sysctl(mib,2,&boot,&size,NULL,0)&&file.st_mtimespec.tv_sec>=boot.tv_sec;
 }
+static NSString *managedInterface(void){
+ NSDictionary *live=IHLiveRuntime();
+ if(live&&IHLiveIdentityReady(live))return live[@"upstream"];
+ return wifiPolicy()?@"en0":nil;
+}
+static unsigned managedIndex(void){NSString *name=managedInterface();return name.length?if_nametoindex(name.UTF8String):0;}
 static unsigned wifiInterface(void){
  struct ifaddrs *head=NULL;if(getifaddrs(&head))return 0;BOOL usable=NO;
  for(struct ifaddrs *p=head;p;p=p->ifa_next){
@@ -67,7 +78,7 @@ static unsigned wifiInterface(void){
 }
 static void fillStatus(IHWiFiTetherStatus *status,unsigned index){
  memset(status,0,sizeof(*status));status->carrier=1;status->user=1;status->available=index!=0;status->maxHosts=3;status->state=index?3:1;status->context=-1;
- if(index)strlcpy(status->interfaceName,"en0",sizeof(status->interfaceName));
+ if(index)strlcpy(status->interfaceName,managedInterface().UTF8String?:"en0",sizeof(status->interfaceName));
 }
 static void writeState(void){
  NSDictionary *value=@{@"ready":@(ready),@"active":@(currentOwner()!=nil),@"packageVersion":@(IH_BUILD_VERSION),@"sourcePolicyBuild":@(IHSourcePolicyBuild),@"pid":@(getpid()),@"interfaceIndex":@(monitoredIndex),@"monitoredBridges":@(captures.count),@"memberships":@(groups.count),@"lastError":lastError?:@"",@"time":@(NSDate.date.timeIntervalSince1970)};
@@ -150,7 +161,9 @@ BOOL IHWiFiPrefixPrepareRA(void){
   }
   okay=!lastError.length&&captures.count==names.count;
   // rtadvd要求先开启IPv6转发，否则子进程虽成功派生却会立即退出。
-  if(okay){
+  // 保持无线模式先派生受控挂起的rtadvd，接口/NAT确认后才由后台开启转发并恢复它。
+  // 此处不能提前写转发，否则会被同一进程的保护门控拒绝，反过来阻止AP完成初始化。
+  if(okay&&!IHLiveRuntime()){
    int forwarding=-1;size_t size=sizeof(forwarding);
    okay=!IHNativeSetForwarding(AF_INET6,1)&&!sysctlbyname("net.inet6.ip6.forwarding",&forwarding,&size,NULL,0)&&forwarding==1;
    if(!okay)lastError=@"IPv6转发尚未就绪，未启动路由通告";
@@ -159,9 +172,9 @@ BOOL IHWiFiPrefixPrepareRA(void){
  }});return okay;
 }
 static BOOL registerWiFi(id self,SEL selector,BOOL enable,void *callback,void *argument){
- if(enable&&wifiPolicy()){
-  unsigned index=wifiInterface();if(!index||!callback||!argument)return NO;
-  IHWiFiPrefixOwner *next=[IHWiFiPrefixOwner new];next.callback=(IHWiFiEventCallback)callback;next.argument=argument;next.interfaceIndex=index;next.queue=dispatch_get_current_queue();
+ if(enable&&managedInterface()){
+  unsigned index=managedIndex();if(!index||!callback||!argument)return NO;
+  IHWiFiPrefixOwner *next=[IHWiFiPrefixOwner new];next.callback=(IHWiFiEventCallback)callback;next.argument=argument;next.interfaceIndex=index;next.interfaceName=managedInterface();next.queue=dispatch_get_current_queue();
   @synchronized(stateLock){if(owner)return NO;owner=next;retiredRegistration=NO;}
   dispatch_sync(monitorQueue,^{writeState();});return YES;
  }
@@ -172,20 +185,43 @@ static BOOL registerWiFi(id self,SEL selector,BOOL enable,void *callback,void *a
  if(enable)@synchronized(stateLock){retiredRegistration=NO;}
  return originalRegister(self,selector,enable,callback,argument);
 }
+static void deliverManagedStatus(IHWiFiPrefixOwner *expected){
+ if(currentOwner()!=expected)return;
+ NSDictionary *live=IHLiveRuntime();NSString *name=managedInterface();unsigned index=managedIndex();
+ if(!name.length||!index)return;
+ IHWiFiTetherStatus status;fillStatus(&status,index);
+ if(live)IHLiveRecordState(live,@{@"callbackComplete":@NO});
+ expected.callback(1,&status,expected.argument);
+ expected.interfaceName=name;expected.interfaceIndex=index;
+ if(live&&[IHLiveRuntime()[@"liveNonce"] isEqual:live[@"liveNonce"]]){
+  expected.liveNonce=live[@"liveNonce"];IHLiveRecordState(live,@{@"callbackComplete":@YES});
+ }
+}
+void IHWiFiPrefixRefreshLive(void){
+ IHWiFiPrefixOwner *expected=currentOwner();NSDictionary *live=IHLiveRuntime();
+ if(!expected||!live||[expected.liveNonce isEqual:live[@"liveNonce"]]||!IHLiveIdentityReady(live))return;
+ NSString *nonce=live[@"liveNonce"];
+ dispatch_async(expected.queue,^{@autoreleasepool{
+  if(currentOwner()!=expected||![IHLiveRuntime()[@"liveNonce"] isEqual:nonce]||[expected.liveNonce isEqual:nonce])return;
+  // 同一个原生PDP对象接收新出口通知；不停止AP、网桥或DHCP。
+  if(wifiPolicy())dispatch_sync(monitorQueue,^{stopMonitoring();});
+  deliverManagedStatus(expected);
+ }});
+}
 static int activateWiFi(id self,SEL selector,BOOL enable){
  IHWiFiPrefixOwner *expected=currentOwner();BOOL retired;@synchronized(stateLock){retired=retiredRegistration;}
  if(!expected){if(!enable&&retired)return 0;return originalActivate(self,selector,enable);}
- if(enable){
-  dispatch_async(expected.queue,^{if(currentOwner()!=expected||!wifiPolicy())return;unsigned index=wifiInterface();IHWiFiTetherStatus status;fillStatus(&status,index==expected.interfaceIndex?index:0);expected.callback(1,&status,expected.argument);});
- }else dispatch_sync(monitorQueue,^{stopMonitoring();writeState();});
+ if(enable)dispatch_async(expected.queue,^{deliverManagedStatus(expected);});
+ else dispatch_sync(monitorQueue,^{stopMonitoring();writeState();});
  return 0;
 }
 static int nameWiFi(id self,SEL selector,char *name){
- IHWiFiPrefixOwner *expected=currentOwner();if(expected||wifiPolicy()){unsigned index=wifiInterface();if(!index||(expected&&index!=expected.interfaceIndex))return -1;strlcpy(name,"en0",16);return 0;}
+ IHWiFiPrefixOwner *expected=currentOwner();NSString *selected=managedInterface();
+ if(expected||selected){if(!selected.length)return -1;strlcpy(name,selected.UTF8String,16);return 0;}
  return originalName(self,selector,name);
 }
 static int statusWiFi(id self,SEL selector,IHWiFiTetherStatus *status){
- IHWiFiPrefixOwner *expected=currentOwner();if(expected||wifiPolicy()){unsigned index=wifiInterface();fillStatus(status,expected&&index!=expected.interfaceIndex?0:index);return 0;}
+ IHWiFiPrefixOwner *expected=currentOwner();if(expected||managedInterface()){fillStatus(status,managedIndex());return 0;}
  return originalStatus(self,selector,status);
 }
 void IHWiFiPrefixFilter(int *name,unsigned count,void *value,size_t *length,size_t capacity){
@@ -210,5 +246,18 @@ BOOL IHWiFiPrefixInstall(void){
   if(i==0&&method&&(!argumentMatches(method,3,"^")||!argumentMatches(method,4,"^")))supported=NO;free(result);
  }
  if(supported){for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){hook(cls,sel_registerName(methods[i].selector),methods[i].replacement,methods[i].original);if(!*methods[i].original)supported=NO;}}
+ if(supported&&notify_register_dispatch("com.newbie.ioshotspot.changed",&liveToken,monitorQueue,^(int token){IHWiFiPrefixRefreshLive();})!=NOTIFY_STATUS_OK)supported=NO;
+ if(supported){
+  liveWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,monitorQueue);
+  dispatch_source_set_timer(liveWatchdog,dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),250*NSEC_PER_MSEC,20*NSEC_PER_MSEC);
+  dispatch_source_set_event_handler(liveWatchdog,^{@autoreleasepool{
+   NSDictionary *raw=IHNativeReadJSON(IHSourceRuntimePath);
+   if([raw[@"liveSwitch"] isEqual:@1]&&[raw[@"enabled"] isEqual:@YES]){
+    NSDictionary *live=IHLiveRuntime();
+    if(!live||!IHLiveGateAllows(live,AF_INET))IHNativeSetForwarding(AF_INET,0);
+    if(!live||!IHLiveGateAllows(live,AF_INET6))IHNativeSetForwarding(AF_INET6,0);
+   }
+  }});dispatch_resume(liveWatchdog);
+ }
  ready=supported;if(!ready)lastError=@"原生Wi-Fi前缀共享所需具名接口不完整";dispatch_sync(monitorQueue,^{writeState();});return ready;
 }

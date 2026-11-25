@@ -51,7 +51,7 @@ static NSString *IH16BridgePrefix(NSDictionary *session,NSString *bridge){
 }
 static NSArray<NSString*> *IH16SessionBridges(NSDictionary *session){
  struct ifaddrs *head=NULL;if(getifaddrs(&head))return @[];NSMutableSet *names=[NSMutableSet new];
- for(struct ifaddrs *p=head;p;p=p->ifa_next)if(p->ifa_addr&&p->ifa_addr->sa_family==AF_INET&&strncmp(p->ifa_name,"bridge",6)==0&&IH16BridgeTransportFromAddresses(session,@(p->ifa_name),head))[names addObject:@(p->ifa_name)];
+ for(struct ifaddrs *p=head;p;p=p->ifa_next)if(p->ifa_addr&&p->ifa_addr->sa_family==AF_INET&&(p->ifa_flags&(IFF_UP|IFF_RUNNING))==(IFF_UP|IFF_RUNNING)&&strncmp(p->ifa_name,"bridge",6)==0&&IH16BridgeTransportFromAddresses(session,@(p->ifa_name),head))[names addObject:@(p->ifa_name)];
  freeifaddrs(head);return [[names allObjects] sortedArrayUsingSelector:@selector(compare:)];
 }
 static BOOL IH16HasIPv6Address(NSString *name,NSString *text){

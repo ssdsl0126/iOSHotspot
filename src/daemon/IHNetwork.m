@@ -2,6 +2,7 @@
 #import "../common/IHTimeouts.h"
 #import "../common/IHSharingState.h"
 #import "../common/IHKernelVPN.h"
+#import "../common/IHKernelRoute.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 #include <dlfcn.h>
 #include <dispatch/dispatch.h>
@@ -79,13 +80,65 @@ static NSArray *IHConnectedVPNServices(NSDictionary *values) {
  }return [services.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 
-static BOOL IHWiFiAddressReady(void) {
+static BOOL IHInterfaceAddressReady(NSString *name) {
+ if(![name isKindOfClass:NSString.class]||!name.length)return NO;
  struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;BOOL ready=NO;
  for(struct ifaddrs *p=head;p;p=p->ifa_next){
-  if(!p->ifa_addr||strcmp(p->ifa_name,"en0")||(p->ifa_flags&(IFF_UP|IFF_RUNNING))!=(IFF_UP|IFF_RUNNING))continue;
+  if(!p->ifa_addr||strcmp(p->ifa_name,name.UTF8String)||(p->ifa_flags&(IFF_UP|IFF_RUNNING))!=(IFF_UP|IFF_RUNNING))continue;
   if(p->ifa_addr->sa_family==AF_INET){uint32_t a=ntohl(((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr);if(a&&(a>>16)!=0xa9fe&&(a>>24)!=127&&(a>>24)<224)ready=YES;}
   if(p->ifa_addr->sa_family==AF_INET6){struct in6_addr *a=&((struct sockaddr_in6*)p->ifa_addr)->sin6_addr;if(!IN6_IS_ADDR_UNSPECIFIED(a)&&!IN6_IS_ADDR_LINKLOCAL(a)&&!IN6_IS_ADDR_LOOPBACK(a)&&!IN6_IS_ADDR_MULTICAST(a))ready=YES;}
  }freeifaddrs(head);return ready;
+}
+static BOOL IHWiFiAddressReady(void){return IHInterfaceAddressReady(@"en0");}
+static BOOL IHWiFiConnectionReady(BOOL addressReady,id associated,id linkActive){
+ // 实时链路状态优先于异步缓存；掉线立即生效，重连不再等待下一次两秒读数。
+ if(!addressReady)return NO;
+ return [linkActive isKindOfClass:NSNumber.class]?[linkActive boolValue]:[associated boolValue];
+}
+static BOOL IHCellularInterfaceReady(NSString *name){
+ if(![name isKindOfClass:NSString.class]||![name hasPrefix:@"pdp_ip"]||name.length<=6)return NO;
+ if([[name substringFromIndex:6] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound)return NO;
+ return IHInterfaceAddressReady(name);
+}
+static BOOL IHCellularDefaultRouteReady(NSData *data,NSSet *indices){
+ // VPN会覆盖全局主接口；仍须按真实蜂窝地址和内核默认路由识别其底层，不能只看utun。
+ const unsigned char *bytes=data.bytes;NSUInteger position=0;
+ while(data.length-position>=sizeof(IHRouteMessage)){
+  IHRouteMessage message;memcpy(&message,bytes+position,sizeof(message));
+  if(message.length<sizeof(message)||message.length>data.length-position)return NO;
+  const unsigned char *cursor=bytes+position+sizeof(message),*end=bytes+position+message.length;
+  const struct sockaddr *destination=NULL,*mask=NULL;BOOL valid=YES;
+  for(unsigned bit=0;bit<8;bit++)if(message.addresses&(1<<bit)){
+   if(end-cursor<2){valid=NO;break;}
+   const struct sockaddr *address=(const struct sockaddr*)cursor;size_t size=address->sa_len?((address->sa_len+3)&~3u):4;
+   if(size>(size_t)(end-cursor)){valid=NO;break;}
+   if(bit==0)destination=address;if(bit==2)mask=address;cursor+=size;
+  }
+  if(valid&&message.version==5&&(message.flags&1)&&!(message.flags&0x100c)&&[indices containsObject:@(message.index)]&&destination){
+   NSUInteger offset=destination->sa_family==AF_INET?offsetof(struct sockaddr_in,sin_addr):offsetof(struct sockaddr_in6,sin6_addr);
+   NSUInteger size=destination->sa_family==AF_INET?4:16;
+   BOOL zero=(destination->sa_family==AF_INET||destination->sa_family==AF_INET6)&&destination->sa_len>=offset+size;
+   if(zero){for(NSUInteger i=offset;i<offset+size;i++)if(((const unsigned char*)destination)[i]){zero=NO;break;}}
+   if(zero&&mask)for(NSUInteger i=2;i<mask->sa_len;i++)if(((const unsigned char*)mask)[i]){zero=NO;break;}
+   if(zero)return YES;
+  }
+  position+=message.length;
+ }
+ return NO;
+}
+static BOOL IHCellularTransportReady(NSDictionary *ipv4,NSDictionary *ipv6){
+ if(IHCellularInterfaceReady(ipv4[@"PrimaryInterface"])||IHCellularInterfaceReady(ipv6[@"PrimaryInterface"]))return YES;
+ struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;NSMutableSet *indices=[NSMutableSet new];
+ for(struct ifaddrs *p=head;p;p=p->ifa_next){
+  if(!p->ifa_name)continue;NSString *name=@(p->ifa_name);
+  if(IHCellularInterfaceReady(name)){unsigned index=if_nametoindex(p->ifa_name);if(index)[indices addObject:@(index)];}
+ }
+ freeifaddrs(head);if(!indices.count)return NO;
+ int mib[]={CTL_NET,PF_ROUTE,0,AF_UNSPEC,1,0};size_t length=0;
+ if(sysctl(mib,6,NULL,&length,NULL,0)||!length||length>4*1024*1024)return NO;
+ NSMutableData *routes=[NSMutableData dataWithLength:length];
+ if(sysctl(mib,6,routes.mutableBytes,&length,NULL,0))return NO;routes.length=length;
+ return IHCellularDefaultRouteReady(routes,indices);
 }
 
 // 可选的无线读数使用独立manager和运行循环；接口即使不返回，也不会堵住热点控制。
@@ -242,7 +295,9 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     NSDictionary *hosts=[sharing[@"Hosts"] isKindOfClass:NSDictionary.class]?sharing[@"Hosts"]:@{};
     NSDictionary *ipv4=[self valueForKeyPath:@"State:/Network/Global/IPv4"];
     NSDictionary *ipv6=[self valueForKeyPath:@"State:/Network/Global/IPv6"];
-    BOOL wifiConnected=[_wifiReadback[@"wifiConnected"] boolValue]&&IHWiFiAddressReady();
+    NSDictionary *wifiLink=[self valueForKeyPath:@"State:/Network/Interface/en0/Link"];
+    BOOL wifiConnected=IHWiFiConnectionReady(IHWiFiAddressReady(),_wifiReadback[@"wifiConnected"],wifiLink[@"Active"]);
+    BOOL cellularConnected=IHCellularTransportReady(ipv4,ipv6);
     NSDictionary *vpnValues=copyMultiple?CFBridgingRelease(copyMultiple(_store,NULL,(__bridge CFArrayRef)@[@"State:/Network/Service/.*/VPN"])):nil;
     NSArray *vpnServices=IHConnectedVPNServices(vpnValues);
     BOOL vpnConnected=vpnServices.count||IHKernelVPNName(ipv4[@"PrimaryInterface"])||IHKernelVPNName(ipv6[@"PrimaryInterface"]);
@@ -282,12 +337,19 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     NSMutableArray *names=[NSMutableArray array];
     for(id item in external){if([item isKindOfClass:NSString.class])[names addObject:item];else if([item isKindOfClass:NSDictionary.class])for(NSString *key in @[@"InterfaceName",@"Name",@"interfaceName"])if([item[key] isKindOfClass:NSString.class]){[names addObject:item[key]];break;}}
     BOOL requested=[sharing[@"UState"] intValue]==1023;
-    BOOL on=requested&&!IHSharingIsUnavailableEmpty(sharing);
+    BOOL on=IHSharingIsReady(sharing);
     BOOL active=internal.count>0 && wifi>0;
     _snapshot=@{@"wifiConnected":@(wifiConnected),@"vpnConnected":@(vpnConnected),@"hotspotOn":@(on),@"hotspotRequested":@(requested),@"active":@(active),@"state":@(state),@"reason":@(reason),@"wifiState":@(wifi),@"discoveryState":@(discovery),@"ssid":ssid?:@"",@"password":password?:@"",@"clientCount":hosts[@"Current"]?:@0,@"maxClients":hosts[@"Max"]?:@0,@"transportCounts":hosts[@"Type"]?:@{},@"externalInterfaces":external,@"internalInterfaces":internal,@"upstream":[names componentsJoinedByString:@", "],@"primaryInterface":ipv4[@"PrimaryInterface"]?:@"",@"sharing":sharing};
-    NSMutableDictionary *withVPN=[_snapshot mutableCopy];withVPN[@"connectedVPNServiceIDs"]=vpnServices;_snapshot=withVPN;
+    NSMutableDictionary *withVPN=[_snapshot mutableCopy];withVPN[@"connectedVPNServiceIDs"]=vpnServices;withVPN[@"cellularConnected"]=@(cellularConnected);_snapshot=withVPN;
 }
 - (BOOL)setHotspot:(BOOL)on error:(NSError**)error {
+    return [self setHotspot:on until:IHMonotonicTime()+(double)IHRadioStopTimeout error:error];
+}
+- (BOOL)stopHotspotUntil:(double)deadline error:(NSError**)error {
+    return [self setHotspot:NO until:MIN(deadline,IHMonotonicTime()+(double)IHRadioStopTimeout) error:error];
+}
+- (BOOL)setHotspot:(BOOL)on until:(double)deadline error:(NSError**)error {
+    if(!on&&IHMonotonicTime()>=deadline){if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ETIMEDOUT userInfo:@{NSLocalizedDescriptionKey:@"热点关闭已超出本次停止期限，保留恢复日志。"}];return NO;}
     if(!self.available){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:1 userInfo:@{NSLocalizedDescriptionKey:self.error}];return NO;}
     // 该 ABI 已用指定 iOS16.2 的 REA 代码与只读 probe 核实；结果再以系统状态确认。
     if(![self setGlobalState:on?1023:1022]){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:2 userInfo:@{NSLocalizedDescriptionKey:@"系统拒绝修改热点状态。"}];return NO;}
@@ -297,7 +359,7 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     _radioGeneration++;NSMutableDictionary *cached=[_wifiReadback mutableCopy];[cached removeObjectsForKeys:@[@"wifiState",@"discoveryState"]];_wifiReadback=cached;
     if(!on){
      // 关闭请求返回时USB组件可能仍在销毁服务，必须等待其完成后才能切换来源。
-     BOOL stopped=NO;double deadline=IHMonotonicTime()+IHRadioStopTimeout;do{
+     BOOL stopped=NO;do{
       NSDictionary *value=[self valueForKeyPath:@"com.apple.MobileInternetSharing"];
       if(IHSharingIsStopped(value)){stopped=YES;break;}
       usleep(50000);

@@ -53,27 +53,33 @@ static BOOL IHInstallLaunchDaemon(NSError **error) {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     return data && IHWritePathData(data, path, 0644, error);
 }
-static BOOL IHHookLoaded(NSString *path, const char *process) {
+static NSDictionary *IHHookState(NSString *path, const char *process) {
     struct stat info;
-    if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0777) != 0600 || info.st_size > 32768) return NO;
+    if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0777) != 0600 || info.st_size > 32768) return nil;
     NSData *data = [NSData dataWithContentsOfFile:path];
     NSDictionary *value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![value isKindOfClass:NSDictionary.class] || ![value[@"packageVersion"] isEqual:@(IH_BUILD_VERSION)]) return NO;
+    if (![value isKindOfClass:NSDictionary.class] || ![value[@"packageVersion"] isEqual:@(IH_BUILD_VERSION)]) return nil;
     int (*processName)(int, void *, uint32_t) = dlsym(RTLD_DEFAULT, "proc_name");
     pid_t pid = [value[@"pid"] intValue]; char name[64] = {0};
-    return pid > 1 && kill(pid, 0) == 0 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, process);
+    return pid > 1 && kill(pid, 0) == 0 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, process)?value:nil;
 }
 static BOOL IHVerifyHooks(void) {
-    BOOL wifi = NO, usb = NO, misd = NO;
+    BOOL wifi = NO, usb = NO, misd = NO, rank = NO, autoJoin = NO;
     // 安装期短暂检查实际加载版本；运行期不增加常驻轮询。
     for (NSUInteger attempt = 0; attempt < 60; attempt++) {
-        wifi = IHHookLoaded(IHSourceHookPath, "wifid");
-        usb = IHHookLoaded(IHUSBSourceHookPath, "UserEventAgent");
-        misd = IHHookLoaded(IH16MisdState, "misd");
-        if (wifi && usb && misd) { puts("iOSHotspot: all three hook hosts loaded the installed version"); return YES; }
+        NSDictionary *source=IHHookState(IHSourceHookPath,"wifid");
+        wifi = source!=nil;
+        usb = IHHookState(IHUSBSourceHookPath,"UserEventAgent")!=nil;
+        misd = IHHookState(IH16MisdState,"misd")!=nil;
+        NSDictionary *rankState=IHHookState(IHWiFiRankStatePath,"wifid");
+        NSString *autoJoinPath=[IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-autojoin.json"];
+        NSDictionary *autoJoinState=IHHookState(autoJoinPath,"wifid");
+        rank=[rankState[@"pid"] isEqual:source[@"pid"]]&&[rankState[@"installed"] isEqual:@YES];
+        autoJoin=[autoJoinState[@"pid"] isEqual:source[@"pid"]]&&[autoJoinState[@"installed"] isEqual:@YES]&&[autoJoinState[@"wrappers"] unsignedIntegerValue]>0;
+        if (wifi && usb && misd && rank && autoJoin) { puts("iOSHotspot: all three hook hosts and Wi-Fi hooks loaded the installed version"); return YES; }
         usleep(250000);
     }
-    fprintf(stderr, "iOSHotspot hook load check failed: wifid=%d UserEventAgent=%d misd=%d\n", wifi, usb, misd);
+    fprintf(stderr, "iOSHotspot hook load check failed: wifid=%d UserEventAgent=%d misd=%d wifiRank=%d wifiAutoJoin=%d\n", wifi, usb, misd, rank, autoJoin);
     return NO;
 }
 static BOOL IHVerifyService(void) {
