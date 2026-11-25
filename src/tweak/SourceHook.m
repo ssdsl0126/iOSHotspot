@@ -99,7 +99,8 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   NSString *original=IHSafeExternal(external);
   if(!runtime){IHWriteDiagnostic(@"",@"ap1",original,@"",failure?:@"runtimeRejected");return false;}
   NSString *source=runtime[@"source"];
-  if([source isKindOfClass:NSString.class]&&[source isEqual:@"cellular"])return IHOriginalStart(client,external,mode,bridge,parameters);
+  // 保持无线模式的蜂窝冷启动也必须使用本轮固定ULA，旧来源模式仍走原生分支。
+  if([source isKindOfClass:NSString.class]&&[source isEqual:@"cellular"]&&![runtime[@"liveSwitch"] isEqual:@1])return IHOriginalStart(client,external,mode,bridge,parameters);
   NSString *upstream=runtime[@"upstream"];
   if([runtime[@"liveSwitch"] isEqual:@1]){
    NSDictionary *live=IHLiveRuntime(),*misd=IHNativeReadJSON(IH16MisdState);

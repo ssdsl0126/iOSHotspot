@@ -53,7 +53,7 @@
  if(!ready){
   [self closeLiveGate];_lastError=@"正在等待当前出口的地址、DNS和路由就绪，热点保持连接。";return;
  }
- BOOL ipv6=([target isEqual:@"wifi"]||([target isEqual:@"vpn"]&&[_store.config[@"vpnIPv6"] boolValue]&&[binding[@"ipv6addresses"] count]&&IH16VPNIdentityMatches(binding,YES)))&&IHKernelRoutesMatch(index,YES);
+ BOOL ipv6=([@[@"wifi",@"cellular"] containsObject:target?:@""]||([target isEqual:@"vpn"]&&[_store.config[@"vpnIPv6"] boolValue]&&[binding[@"ipv6addresses"] count]&&IH16VPNIdentityMatches(binding,YES)))&&IHKernelRoutesMatch(index,YES);
  BOOL changed=![_liveUpstream isEqual:name]||_liveInterfaceIndex!=index||!_liveNonce.length;
  BOOL bindingChanged=![_liveBinding?:@{} isEqual:binding?:@{}];
  if(changed||bindingChanged||_liveIPv6Ready!=ipv6){

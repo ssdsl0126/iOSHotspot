@@ -31,7 +31,7 @@ static NSString *IHLiveIPv6Gateway(NSString *prefix){
  memset(address.s6_addr+8,0,8);address.s6_addr[15]=1;char text[INET6_ADDRSTRLEN];return inet_ntop(AF_INET6,&address,text,sizeof(text))?@(text):nil;
 }
 static BOOL IHLiveWantsIPv6(NSDictionary *policy){
- return [policy[@"source"] isEqual:@"wifi"]||([policy[@"source"] isEqual:@"vpn"]&&[policy[@"vpnIPv6"] isEqual:@YES]);
+ return [@[@"wifi",@"cellular"] containsObject:policy[@"source"]?:@""]||([policy[@"source"] isEqual:@"vpn"]&&[policy[@"vpnIPv6"] isEqual:@YES]);
 }
 
 // 无线生命周期独立于出口授权；只接受当前守护进程发布的本轮选择。
