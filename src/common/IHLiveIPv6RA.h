@@ -62,5 +62,8 @@ static NSString *IHLiveServiceRAConfiguration(NSDictionary *policy,NSArray *brid
   if(!local){valid=NO;break;}
   [result appendFormat:@"%@:\\\n\t:maxinterval#10:mininterval#3:chlim#64:rltime#1800:\\\n\t:addr0=\"%@\":prefixlen0#64:pinfoflags0#192:vltime0#7200:pltime0#3600:\\\n\t:rdnssaddrs#1:rdnssaddr0=\"%@\":mtu#1280:\n",name,[prefix componentsSeparatedByString:@"/"][0],local];
  }
- freeifaddrs(head);return valid&&result.length<=32768?result:nil;
+ freeifaddrs(head);
+ // 冷启动或来源模式变化后，客户端仍可能保留旧ULA；自有通告同样复用原生前缀退役逻辑。
+ // 当前前缀不随出口切换变化，因此日常VPN/Wi-Fi切换不会重建通告进程。
+ return valid&&result.length<=32768?IHIPv6DeprecateRA(result,IHIPv6RetiredPrefixes()):nil;
 }
