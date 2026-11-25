@@ -144,6 +144,8 @@ BOOL IHWiFiPrefixPrepareRA(void){
  IHWiFiPrefixOwner *expected=currentOwner();if(!expected)return YES;__block BOOL okay=NO;
  dispatch_sync(monitorQueue,^{@autoreleasepool{
   stopMonitoring();lastError=@"";
+  // 固定ULA通过原生NAT66转发，不再订阅或代理上游GUA邻居发现。
+  if(IHLiveIPv6Gateway(IHLiveRuntime()[@"liveIPv6Prefix"])){okay=YES;writeState();return;}
   if(!wifiPolicy()||wifiInterface()!=expected.interfaceIndex){lastError=@"Wi-Fi上游身份已变化";writeState();return;}
   allowedPrefixes=copyPrefixes();if(!allowedPrefixes.length){okay=YES;writeState();return;}
   NSArray<NSString*> *names=advertisedBridges();if(!names.count){lastError=@"未找到本轮原生IPv6通告接口";writeState();return;}
@@ -190,9 +192,10 @@ static void deliverManagedStatus(IHWiFiPrefixOwner *expected){
  NSDictionary *live=IHLiveRuntime();NSString *name=managedInterface();unsigned index=managedIndex();
  if(!name.length||!index)return;
  IHWiFiTetherStatus status;fillStatus(&status,index);
+ // 回调会同步准备RA；必须先发布本轮接口身份。
+ expected.interfaceName=name;expected.interfaceIndex=index;
  if(live)IHLiveRecordState(live,@{@"callbackComplete":@NO});
  expected.callback(1,&status,expected.argument);
- expected.interfaceName=name;expected.interfaceIndex=index;
  if(live&&[IHLiveRuntime()[@"liveNonce"] isEqual:live[@"liveNonce"]]){
   expected.liveNonce=live[@"liveNonce"];IHLiveRecordState(live,@{@"callbackComplete":@YES});
  }
@@ -251,12 +254,14 @@ BOOL IHWiFiPrefixInstall(void){
   liveWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,monitorQueue);
   dispatch_source_set_timer(liveWatchdog,dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),250*NSEC_PER_MSEC,20*NSEC_PER_MSEC);
   dispatch_source_set_event_handler(liveWatchdog,^{@autoreleasepool{
+   int forwardingLock=IHLiveLockForwarding();if(forwardingLock<0)return;
    NSDictionary *raw=IHNativeReadJSON(IHSourceRuntimePath);
    if([raw[@"liveSwitch"] isEqual:@1]&&[raw[@"enabled"] isEqual:@YES]){
     NSDictionary *live=IHLiveRuntime();
     if(!live||!IHLiveGateAllows(live,AF_INET))IHNativeSetForwarding(AF_INET,0);
     if(!live||!IHLiveGateAllows(live,AF_INET6))IHNativeSetForwarding(AF_INET6,0);
    }
+   IHLiveUnlockForwarding(forwardingLock);
   }});dispatch_resume(liveWatchdog);
  }
  ready=supported;if(!ready)lastError=@"原生Wi-Fi前缀共享所需具名接口不完整";dispatch_sync(monitorQueue,^{writeState();});return ready;

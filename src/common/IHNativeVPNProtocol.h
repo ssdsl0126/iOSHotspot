@@ -19,7 +19,7 @@
 extern char **environ;
 
 static const char *IHNativeNotification="com.newbie.ioshotspot.native-vpn-state";
-static const char *IHSourcePolicyBuild="native-live-upstream-v3";
+static const char *IHSourcePolicyBuild="native-live-ipv6-v1";
 
 // 缺少选项时默认IPv4单栈，不自动开启IPv6共享。
 static BOOL IHNativeIPv6Enabled(NSDictionary *value){return [value[@"vpnIPv6"] boolValue];}

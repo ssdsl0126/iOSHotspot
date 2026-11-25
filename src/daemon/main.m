@@ -73,6 +73,8 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
 @property(nonatomic) unsigned liveInterfaceIndex;
 @property(nonatomic) double liveStartAt,liveChangedAt,liveReadySince;
 @property(nonatomic,copy) NSString *liveNonce,*liveUpstream;
+@property(nonatomic,copy) NSString *liveIPv6Prefix;
+@property(nonatomic) BOOL liveIPv6Ready;
 @property(nonatomic,strong) NSDictionary *liveBinding;
 @property(nonatomic,strong) NSArray *liveBridges;
 @property(nonatomic,strong) dispatch_source_t liveTimer;
@@ -164,6 +166,8 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   value[@"liveSwitch"]=@1;value[@"liveNonce"]=_liveNonce?:@"";value[@"upstream"]=_liveUpstream?:@"";
   value[@"daemonPID"]=@(getpid());value[@"liveInterfaceIndex"]=@(_liveInterfaceIndex);value[@"liveGateOpen"]=@(_liveGateOpen);
   value[@"vpnBinding"]=_liveBinding?:@{};
+  value[@"liveIPv6Prefix"]=_liveIPv6Prefix?:@"";value[@"liveIPv6Ready"]=@(_liveIPv6Ready);
+  value[@"liveRadioRequested"]=@(_automaticHotspotRequested);
   value[@"liveWiFiIPv6"]=@([source isEqual:@"wifi"]&&IHKernelRouteIndex(AF_INET6,"2606:4700:4700::1111")==if_nametoindex("en0"));
  }
  else if([source isEqual:@"vpn"]&&enabled){value[@"kernelBackendVersion"]=@4;value[@"nativeSession"]=_nativeVPN.nonce;value[@"allowLegacyStart"]=@(_vpnBinding.count>0);value[@"vpnBinding"]=_vpnBinding?:@{};value[@"upstream"]=_vpnBinding[@"interface"]?:@"";value[@"daemonPID"]=@(getpid());}
@@ -191,7 +195,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  return [mode isEqual:@"auto"]?(_automaticSource?:IHResolvedSource(mode,[_network.snapshot[@"vpnConnected"] boolValue],[_network.snapshot[@"wifiConnected"] boolValue])):mode;
 }
 - (BOOL)currentVPNRoutesReady:(NSDictionary*)binding {
- BOOL ipv6=[_store.config[@"vpnIPv6"] boolValue];
+ BOOL ipv6=[_store.config[@"vpnIPv6"] boolValue]&&![self usesLiveAutomatic];
  return (!ipv6||IH16IdentityMatches(binding))&&IHKernelRoutesMatch([binding[@"interfaceIndex"] unsignedIntValue],ipv6);
 }
 - (NSDictionary*)automaticDetection {
@@ -202,7 +206,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  if([_network.snapshot[@"connectedVPNServiceIDs"] containsObject:previous[@"serviceID"]?:@""]&&
     (!binding.count||([binding[@"serviceID"] isEqual:previous[@"serviceID"]]&&IH16IdentityMatches(previous))||
      (IHSameVPNTunnel(previous,current)&&![self currentVPNRoutesReady:current])))binding=previous;
- BOOL currentBinding=IHNativeBindingMatches(binding,current,[_store.config[@"vpnIPv6"] boolValue]);
+ BOOL currentBinding=IHNativeBindingMatches(binding,current,[_store.config[@"vpnIPv6"] boolValue]&&![self usesLiveAutomatic]);
  BOOL vpn=binding.count>0||[_network.snapshot[@"vpnConnected"] boolValue];
  NSString *source=IHResolvedSource(@"auto",vpn,[_network.snapshot[@"wifiConnected"] boolValue]);
  BOOL upstreamReady=[_network.snapshot[@"wifiConnected"] boolValue]||[_network.snapshot[@"cellularConnected"] boolValue];
@@ -508,7 +512,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
  result[@"lastError"]=_store.lastError.localizedDescription?:(_network.error.length?_network.error:_lastError);
  NSMutableDictionary *vpn=[_nativeVPN.state mutableCopy];vpn[@"supported"]=@(_nativeVPN.supported);vpn[@"phase"]=vpn[@"phase"]?:@"idle";vpn[@"backend"]=_nativeVPN.supported?IH16Backend:@"unavailable";vpn[@"capabilities"]=_nativeVPN.capabilities;vpn[@"binding"]=_vpnBinding?:@{};NSDictionary *pfDiagnostic=IHNativeReadJSON(IH16MisdState);vpn[@"ownPFRules"]=@([pfDiagnostic[@"nonce"] isEqual:(_nativeVPN.nonce?:@"")]&&[pfDiagnostic[@"legacyPrefixCompatibility"] boolValue]);vpn[@"customPFAnchor"]=@NO;vpn[@"privateOffsets"]=@NO;vpn[@"routeTo"]=@NO;vpn[@"userspacePacketRelay"]=@NO;vpn[@"validationScope"]=@"仅以项目记录中实际设备、系统版本与VPN配置的验收为准。";result[@"vpnSharing"]=vpn;
  if([self usesLiveAutomatic]){
-  result[@"vpnSharing"]=@{@"phase":_liveGateOpen&&[[self effectiveSource] isEqual:@"vpn"]?@"running":([[self effectiveSource] isEqual:@"vpn"]&&_automaticHotspotRequested?@"paused":@"idle"),@"gateOpen":@(_liveGateOpen),@"nonce":_liveNonce?:@"",@"binding":_liveBinding?:@{},@"vpnIPv6":@NO,@"backend":@"native-live-upstream-v1",@"privateOffsets":@NO,@"userspacePacketRelay":@NO,@"error":_lastError?:@""};
+  result[@"vpnSharing"]=@{@"phase":_liveGateOpen&&[[self effectiveSource] isEqual:@"vpn"]?@"running":([[self effectiveSource] isEqual:@"vpn"]&&_automaticHotspotRequested?@"paused":@"idle"),@"gateOpen":@(_liveGateOpen),@"nonce":_liveNonce?:@"",@"binding":_liveBinding?:@{},@"vpnIPv6":_store.config[@"vpnIPv6"]?:@NO,@"ipv6Forwarding":@(_liveGateOpen&&_liveIPv6Ready),@"backend":@"native-live-ipv6-v1",@"privateOffsets":@NO,@"userspacePacketRelay":@NO,@"error":_lastError?:@""};
   result[@"automaticSource"]=@{@"active":@YES,@"requested":@(_automaticHotspotRequested),@"wirelessPreserved":@YES,@"phase":_automaticStartFailed?@"failed":_automaticWaitingForUpstream?@"waitingUpstream":(_automaticHotspotRequested&&!_liveGateOpen)?@"switching":@"idle"};
  }
  result[@"version"]=@IH_BUILD_VERSION;result[@"osVersion"]=[NSProcessInfo processInfo].operatingSystemVersionString;
@@ -553,9 +557,9 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   if(sourceChanged||modeChanged)[_network refresh];
   BOOL sharingStopped=IHSharingIsStopped(_network.snapshot[@"sharing"]);
   if(sourceChanged&&(!sharingStopped||_nativeVPN.busy))return [self failure:@"请先关闭热点，等待共享接口清理完成后再更改来源。"];
-  if(modeChanged&&[self usesLiveAutomatic]&&!sharingStopped)return [self failure:@"请先关闭热点，再更改IPv6共享选项。"];
-  if(modeChanged&&(_nativeVPN.busy||(!sharingStopped&&[[self effectiveSource] isEqual:@"vpn"])))return [self failure:@"请先关闭VPN热点，再更改IPv6共享选项。"];
+  if(modeChanged&&![self usesLiveAutomatic]&&(_nativeVPN.busy||(!sharingStopped&&[[self effectiveSource] isEqual:@"vpn"])))return [self failure:@"请先关闭VPN热点，再更改IPv6共享选项。"];
   NSDictionary *previous=[_store.config copy];
+  if(modeChanged&&[self usesLiveAutomatic])[self closeLiveGate];
   if(request[@"config"][@"source"]&&![_store.config[@"source"] isEqual:request[@"config"][@"source"]])_vpnBinding=nil;
   if(![_store updateConfig:request[@"config"] error:&error])return [self failure:error.localizedDescription];
   if(sourceChanged){[self resetLiveAutomatic];[self cancelAutomaticStopTimer];_automaticStopBlocked=NO;_automaticWaitingForUpstream=NO;_automaticSource=nil;_automaticIdentity=nil;_automaticHotspotRequested=NO;_automaticStartFailed=NO;_automaticWasOn=NO;}
@@ -571,6 +575,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
    _vpnBinding=[self currentKernelVPNBinding];if(!_vpnBinding.count&&(![_store.config[@"autoVPN"] boolValue]||!_vpnConnector.supported))return [self failure:@"未找到系统主隧道、实际地址与专属DNS一致的VPN，未启用共享。"];}BOOL wasEnabled=[_store.config[@"enabled"] boolValue];if(![_store updateConfig:@{@"enabled":@YES} error:&error])return [self failure:error.localizedDescription];
   if(![self syncNativeSourcePolicy:&error]){[_store updateConfig:@{@"enabled":@(wasEnabled)} error:nil];[self syncNativeSourcePolicy:nil];return [self failure:error.localizedDescription];}[self event];return [self status];}
  if([command isEqual:@"disable"]){
+  _automaticHotspotRequested=NO;
   if([self usesLiveAutomatic]){[self closeLiveGate];[self resetLiveAutomatic];[_network setHotspot:NO error:nil];}
   _automaticHotspotRequested=NO;_automaticWasOn=NO;if(_automaticWaitingForUpstream)_lastError=@"";_automaticWaitingForUpstream=NO;
   [_vpnConnector cancel];
@@ -593,6 +598,7 @@ static BOOL IHAutomaticCleanupError(NSString *message){return [message containsS
   return reply;
  }
  if([command isEqual:@"stop"]){
+  _automaticHotspotRequested=NO;
   if([self usesLiveAutomatic]){[self closeLiveGate];[self resetLiveAutomatic];}
   if([@[@"wifi",@"vpn"] containsObject:[self effectiveSource]])IHRecordIPv6Prefixes();
   _automaticHotspotRequested=NO;_automaticWasOn=NO;if(_automaticWaitingForUpstream)_lastError=@"";_automaticWaitingForUpstream=NO;

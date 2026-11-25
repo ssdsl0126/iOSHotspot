@@ -1,6 +1,6 @@
-// 自动模式的IPv4共享保留同一无线会话，出口通过misd的具名回调切换。
+// 自动模式的双栈共享保留同一无线会话，出口通过misd的具名回调切换。
 - (BOOL)usesLiveAutomatic {
- return _liveAutomaticMode&&[_store.config[@"source"] isEqual:@"auto"]&&![_store.config[@"vpnIPv6"] boolValue];
+ return _liveAutomaticMode&&[_store.config[@"source"] isEqual:@"auto"];
 }
 - (void)ensureLiveTimer {
  if(_liveTimer)return;
@@ -21,6 +21,7 @@
 - (void)resetLiveAutomatic {
  if(_liveTimer){dispatch_source_cancel(_liveTimer);_liveTimer=nil;}
  _liveStartPending=NO;_liveStartRetried=NO;_liveWasOn=NO;_liveGateOpen=NO;_liveNonce=nil;_liveBridges=nil;_liveBinding=nil;_liveUpstream=nil;_liveInterfaceIndex=0;_liveReadySince=0;
+ _liveIPv6Prefix=nil;_liveIPv6Ready=NO;
 }
 - (void)reconcileLiveAutomatic {
  NSDictionary *raw=_network.snapshot[@"sharing"];
@@ -52,12 +53,15 @@
  if(!ready){
   [self closeLiveGate];_lastError=@"正在等待当前出口的地址、DNS和路由就绪，热点保持连接。";return;
  }
+ BOOL ipv6=([target isEqual:@"wifi"]||([target isEqual:@"vpn"]&&[_store.config[@"vpnIPv6"] boolValue]&&[binding[@"ipv6addresses"] count]&&IH16VPNIdentityMatches(binding,YES)))&&IHKernelRoutesMatch(index,YES);
  BOOL changed=![_liveUpstream isEqual:name]||_liveInterfaceIndex!=index||!_liveNonce.length;
  BOOL bindingChanged=![_liveBinding?:@{} isEqual:binding?:@{}];
- if(changed||bindingChanged){
+ if(changed||bindingChanged||_liveIPv6Ready!=ipv6){
   [self closeLiveGate];
   if(changed){_liveNonce=NSUUID.UUID.UUIDString;_liveChangedAt=IHMonotonicTime();_automaticStartFailed=NO;}
   _liveUpstream=name;_liveInterfaceIndex=index;_liveBinding=binding;_vpnBinding=binding.count?binding:nil;_automaticSource=target;_automaticIdentity=identity;
+  _liveIPv6Ready=ipv6;
+  if(!_liveIPv6Prefix){struct in6_addr prefix={0};arc4random_buf(prefix.s6_addr,6);prefix.s6_addr[0]=0xfd;char text[INET6_ADDRSTRLEN];if(!inet_ntop(AF_INET6,&prefix,text,sizeof(text))){_automaticStartFailed=YES;_lastError=@"无法生成无线会话IPv6前缀。";return;}_liveIPv6Prefix=[@(text) stringByAppendingString:@"/64"];}
   _liveGateOpen=NO;_liveReadySince=0;
   if(![self writeSharingRuntimeEnabled:YES error:nil]){_automaticStartFailed=YES;_lastError=@"无法发布本轮出口，转发保持暂停。";return;}
   [self announce];
@@ -87,6 +91,10 @@
   [self closeLiveGate];_automaticStartFailed=YES;_lastError=@"共享网桥身份已变化，转发保持暂停。";return;
  }
  NSDictionary *policy=IHNativeReadJSON(IHSourceRuntimePath),*ack=IHNativeReadJSON(IHLiveSharingStatePath);
+ if(ipv6)for(NSDictionary *bridge in bridges){
+  NSString *gateway=IHLiveIPv6Gateway(IHLiveIPv6Prefix(policy,bridge[@"natSource"]));
+  if(!gateway||(!IH16HasIPv6Address(bridge[@"name"],gateway)&&!IHNativeIfconfig(@[bridge[@"name"],@"inet6",gateway,@"prefixlen",@"64",@"alias"],NULL))){[self closeLiveGate];_automaticStartFailed=YES;_lastError=@"无法配置本轮热点IPv6网关。";return;}
+ }
  BOOL committed=IHNativeProcess([ack[@"pid"] intValue],"misd")&&IHLiveAcknowledgementMatches(policy,ack,bridges);
  if(!committed){
   [self closeLiveGate];
@@ -94,10 +102,13 @@
   return;
  }
  if(!IHVPNStartupSettled(&_liveReadySince,IHMonotonicTime(),ready))return;
+ int forwardingLock=IHLiveLockForwarding();
+ if(forwardingLock<0){if(errno==EWOULDBLOCK||errno==EAGAIN)return;[self closeLiveGate];_automaticStartFailed=YES;_lastError=@"无法串行确认本轮转发授权。";return;}
  BOOL newlyOpened=!_liveGateOpen;_liveBridges=bridges;_liveGateOpen=YES;
- if(newlyOpened&&![self writeSharingRuntimeEnabled:YES error:nil]){[self closeLiveGate];_automaticStartFailed=YES;_lastError=@"无法确认本轮出口授权。";return;}
- BOOL ipv6=[policy[@"liveWiFiIPv6"] boolValue]&&[target isEqual:@"wifi"];
- if(IHNativeSetForwarding(AF_INET,1)||IHNativeSetForwarding(AF_INET6,ipv6?1:0)||IHKernelForwarding(AF_INET)!=1||IHKernelForwarding(AF_INET6)!=(ipv6?1:0)){
+ if(newlyOpened&&![self writeSharingRuntimeEnabled:YES error:nil]){IHLiveUnlockForwarding(forwardingLock);[self closeLiveGate];_automaticStartFailed=YES;_lastError=@"无法确认本轮出口授权。";return;}
+ BOOL applied=!IHNativeSetForwarding(AF_INET,1)&&!IHNativeSetForwarding(AF_INET6,ipv6?1:0)&&IHKernelForwarding(AF_INET)==1&&IHKernelForwarding(AF_INET6)==(ipv6?1:0);
+ IHLiveUnlockForwarding(forwardingLock);
+ if(!applied){
   [self closeLiveGate];_automaticStartFailed=YES;_lastError=@"系统转发状态读回不匹配。";return;
  }
  _lastError=@"";

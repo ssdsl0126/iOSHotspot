@@ -106,7 +106,13 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
    if(!live||!IHLiveIdentityReady(live)||![misd[@"liveSwitchReady"] isEqual:@YES]||![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]){
     IHWriteDiagnostic(source,@(internal),original,@"",@"liveUpstreamNotReady");return false;
    }
-   xpc_object_t copy=xpc_copy(parameters);xpc_dictionary_set_value(copy,"nat66Param",NULL);
+   xpc_object_t copy=xpc_copy(parameters);
+   NSString *prefix=live[@"liveIPv6Prefix"],*gateway=IHLiveIPv6Gateway(prefix);
+   void *image=dlopen(NULL,RTLD_NOW);const char **natSymbol=image?dlsym(image,"netrbClientNat66Param"):NULL,**prefixSymbol=image?dlsym(image,"netrbClientRaPrefix"):NULL;
+   if(!gateway||!natSymbol||!prefixSymbol){IHWriteDiagnostic(source,@(internal),original,@"",@"liveIPv6ParametersNotReady");return false;}
+   xpc_object_t nat=xpc_dictionary_create(NULL,NULL,0);
+   xpc_dictionary_set_string(nat,*prefixSymbol,[[prefix componentsSeparatedByString:@"/"] firstObject].UTF8String);
+   xpc_dictionary_set_value(copy,*natSymbol,nat);xpc_dictionary_set_string(copy,"interfaceIPv6Address",gateway.UTF8String);
    // 保留原生PDP外部对象，由具名上游通知更新它；不将会话固定到某个旧utun。
    Boolean accepted=IHOriginalStart(client,NULL,201,bridge,copy);
    IHWriteDiagnostic(source,@(internal),original,live[@"upstream"],accepted?@"accepted":@"rejected");return accepted;
