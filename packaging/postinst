@@ -94,3 +94,5 @@ launchctl bootstrap system "$plist"
 stage='核对后台通信'
 "$helper" verify-service
 killall -TERM iOSHotspot Preferences 2>/dev/null || true
+# 控制中心使用SpringBoard中的具名入口，安装后重载一次以加载新的注入配置。
+killall -TERM SpringBoard 2>/dev/null || true

@@ -84,6 +84,8 @@ static BOOL IHUpstreamReady(NSString *name){
 #import "WiFiRank.h"
 #import "WiFiDisassociation.h"
 #import "WiFiAutoJoin.h"
+#import "ControlCenterWiFi.h"
+#import "WiFiResume.h"
 static Boolean IHStart(void *client,const char *external,int mode,unsigned int bridge,xpc_object_t parameters){
  @autoreleasepool{
   if(!IHOriginalStart)return false;
@@ -133,7 +135,9 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
 }
 __attribute__((constructor)) static void IHInstallSourceHook(void){
  @autoreleasepool{
-  NSString *process=NSProcessInfo.processInfo.processName;IHUSBProcess=[process isEqual:@"UserEventAgent"];
+  NSString *process=NSProcessInfo.processInfo.processName;
+  if([process isEqual:@"SpringBoard"]||[process isEqual:@"Preferences"]){IHInstallControlCenterWiFi();return;}
+  IHUSBProcess=[process isEqual:@"UserEventAgent"];
   if(!IHUSBProcess&&![process isEqual:@"wifid"])return;
   IHDiagnosticPath=IHUSBProcess?IHUSBSourceHookPath:IHSourceHookPath;
   void *image=dlopen(IHUSBProcess?"/System/Library/PrivateFrameworks/Netrb.framework/Netrb":NULL,RTLD_NOW);void *target=image?dlsym(image,"_NETRBClientStartService"):NULL;Dl_info info={0};
@@ -144,7 +148,7 @@ __attribute__((constructor)) static void IHInstallSourceHook(void){
   void (*hook)(void*,void*,void**)=dlsym(RTLD_DEFAULT,"MSHookFunction");
   if(!hook){void *substrate=dlopen(IHJailbreakPath(@"/usr/lib/libsubstrate.dylib").fileSystemRepresentation,RTLD_NOW);if(substrate)hook=dlsym(substrate,"MSHookFunction");}
   if(!hook){IHWriteDiagnostic(@"",@"",@"",@"",@"hookRuntimeUnavailable");return;}
-  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiDisassociation(hook);IHInstallWiFiAutoJoin();}
+  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiDisassociation(hook);IHInstallWiFiAutoJoin();IHInstallWiFiResume(hook);}
   hook(target,(void*)&IHStart,(void**)&IHOriginalStart);IHHookInstalled=IHOriginalStart!=NULL;
   IHWriteDiagnostic(@"",@"",@"",@"",IHHookInstalled?@"ready":@"hookInstallFailed");
  }

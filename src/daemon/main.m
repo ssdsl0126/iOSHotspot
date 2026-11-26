@@ -11,6 +11,7 @@
 #import "../common/IHSourceMode.h"
 #import "../common/IHVPNStartup.h"
 #import "../common/IHLiveSharing.h"
+#import "../common/IHWiFiResume.h"
 #import "../common/IHIPv6Handoff.h"
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -206,7 +207,17 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  [self record:@"startRequested" details:@{@"source":[self effectiveSource]}];[self event];return [self status];
 }
 
-- (void)announce {notify_post("com.newbie.ioshotspot.changed");}
+- (void)announce {
+ static int token=-1;
+ if(token<0)notify_register_check(IHWiFiResumeAvailableNotification,&token);
+ NSDictionary *hook=IHNativeReadJSON(IHWiFiResumeStatePath);
+ BOOL ready=[hook[@"packageVersion"] isEqual:@(IH_BUILD_VERSION)]&&[hook[@"installed"] isEqual:@YES]&&
+   [hook[@"cacheReady"] isEqual:@YES]&&IHNativeProcess([hook[@"pid"] intValue],"wifid");
+ BOOL allowed=ready&&[_store.config[@"enabled"] isEqual:@YES]&&IHWiFiResumeSourceAllowed(_store.config[@"source"])&&
+   _sharingRequested&&[_network.snapshot[@"hotspotOn"] boolValue];
+ if(token>=0)notify_set_state(token,allowed?(uint64_t)(IHMonotonicTime()+20):0);
+ notify_post("com.newbie.ioshotspot.changed");
+}
 - (void)record:(NSString*)type details:(NSDictionary*)details {[_store appendEvent:type details:details at:NSDate.date];[_store save];[self scheduleExpiry];[self announce];}
 - (NSString*)metricInterface {
  NSDictionary *counters=[_network interfaceCounters];

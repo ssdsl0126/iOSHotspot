@@ -24,5 +24,6 @@ static inline NSString *IHJailbreakPath(NSString *path) {
 #define IHLiveRAPIDPath [IHRuntimeDirectory stringByAppendingPathComponent:@"live-rtadvd.pid"]
 #define IHLiveForwardingLockPath [IHRuntimeDirectory stringByAppendingPathComponent:@"live-forwarding.lock"]
 #define IHWiFiRankStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-rank.json"]
+#define IHWiFiResumeStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-resume.json"]
 #define IHSocketPath [IHRuntimeDirectory stringByAppendingPathComponent:@"control.sock"]
 #define IHServiceLogPath [IHLogDirectory stringByAppendingPathComponent:@"service.log"]
