@@ -242,6 +242,7 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
  NSDictionary *_snapshot;NSString *_error;int _batteryToken;
  int _requestedDiscovery;BOOL _monitorsChanges;
  NSDictionary *_wifiReadback;NSDate *_credentialsReadAt;
+ NSDictionary *_sharingInterfaceIdentities;
  NSUInteger _radioGeneration;
  int _routeFD;dispatch_source_t _routeSource,_throttleTimer;
 }
@@ -338,6 +339,14 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     for(id item in external){if([item isKindOfClass:NSString.class])[names addObject:item];else if([item isKindOfClass:NSDictionary.class])for(NSString *key in @[@"InterfaceName",@"Name",@"interfaceName"])if([item[key] isKindOfClass:NSString.class]){[names addObject:item[key]];break;}}
     BOOL requested=[sharing[@"UState"] intValue]==1023;
     BOOL on=IHSharingIsReady(sharing);
+    if(on&&![_snapshot[@"hotspotRequested"] boolValue])_sharingInterfaceIdentities=@{};
+    if(on){
+     // 保存本轮系统实际发布的内侧接口身份，关闭时即使SC提前清空列表也能核对。
+     NSMutableDictionary *record=[_sharingInterfaceIdentities mutableCopy]?:[NSMutableDictionary new];
+     NSDictionary *current=IHSharingInterfaceIdentities(sharing);
+     for(NSString *name in current)if(!record[name])record[name]=current[name];
+     _sharingInterfaceIdentities=record;
+    }
     BOOL active=internal.count>0 && wifi>0;
     _snapshot=@{@"wifiConnected":@(wifiConnected),@"vpnConnected":@(vpnConnected),@"hotspotOn":@(on),@"hotspotRequested":@(requested),@"active":@(active),@"state":@(state),@"reason":@(reason),@"wifiState":@(wifi),@"discoveryState":@(discovery),@"ssid":ssid?:@"",@"password":password?:@"",@"clientCount":hosts[@"Current"]?:@0,@"maxClients":hosts[@"Max"]?:@0,@"transportCounts":hosts[@"Type"]?:@{},@"externalInterfaces":external,@"internalInterfaces":internal,@"upstream":[names componentsJoinedByString:@", "],@"primaryInterface":ipv4[@"PrimaryInterface"]?:@"",@"sharing":sharing};
     NSMutableDictionary *withVPN=[_snapshot mutableCopy];withVPN[@"connectedVPNServiceIDs"]=vpnServices;withVPN[@"cellularConnected"]=@(cellularConnected);_snapshot=withVPN;
@@ -351,8 +360,10 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
 - (BOOL)setHotspot:(BOOL)on until:(double)deadline error:(NSError**)error {
     if(!on&&IHMonotonicTime()>=deadline){if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ETIMEDOUT userInfo:@{NSLocalizedDescriptionKey:@"热点关闭已超出本次停止期限，保留恢复日志。"}];return NO;}
     if(!self.available){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:1 userInfo:@{NSLocalizedDescriptionKey:self.error}];return NO;}
+    NSDictionary *stoppingInterfaces=[_sharingInterfaceIdentities copy]?:@{};
     // 该 ABI 已用指定 iOS16.2 的 REA 代码与只读 probe 核实；结果再以系统状态确认。
     if(![self setGlobalState:on?1023:1022]){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:2 userInfo:@{NSLocalizedDescriptionKey:@"系统拒绝修改热点状态。"}];return NO;}
+    if(on&&![_snapshot[@"hotspotOn"] boolValue])_sharingInterfaceIdentities=@{};
     // 系统原生开关仅发Netrb状态；不再直接强设Wi-Fi MIS状态。
     if(_wifi&&wifiSetDiscovery)wifiSetDiscovery(_wifi,on?1:0);
     _requestedDiscovery=on?1:0;
@@ -361,10 +372,11 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
      // 关闭请求返回时USB组件可能仍在销毁服务，必须等待其完成后才能切换来源。
      BOOL stopped=NO;do{
       NSDictionary *value=[self valueForKeyPath:@"com.apple.MobileInternetSharing"];
-      if(IHSharingIsStopped(value)){stopped=YES;break;}
+      if(IHSharingIsStoppedWithInterfaces(value,stoppingInterfaces)){stopped=YES;break;}
       usleep(50000);
      }while(IHMonotonicTime()<deadline);
      if(!stopped){[self refresh];if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:4 userInfo:@{NSLocalizedDescriptionKey:@"系统仍在关闭共享接口，请稍后再切换来源。"}];return NO;}
+     _sharingInterfaceIdentities=@{};
     }
     if(on&&_wifi&&wifiSetDiscoveryExt){
      // 只打开原生发现状态，不强设频段；最大兼容性继续由系统保存的用户选项决定。

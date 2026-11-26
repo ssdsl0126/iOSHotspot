@@ -34,18 +34,44 @@ static inline BOOL IHSharingKernelInterfacesDown(struct ifaddrs *head) {
 }
 
 static inline BOOL IHSharingHasNoClients(NSDictionary *sharing) {
-    id current=sharing[@"Hosts"][@"Current"];
+    id hosts=sharing[@"Hosts"];id current=[hosts isKindOfClass:NSDictionary.class]?hosts[@"Current"]:nil;
     return [current isKindOfClass:NSNumber.class]&&[current integerValue]==0;
 }
+static inline BOOL IHSharingInterfaceName(id name) {
+    if(![name isKindOfClass:NSString.class]||![name length]||strlen([name UTF8String])>=IFNAMSIZ)return NO;
+    NSCharacterSet *invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"] invertedSet];
+    return [name rangeOfCharacterFromSet:invalid].location==NSNotFound;
+}
+static inline NSDictionary *IHSharingInterfaceIdentities(NSDictionary *sharing) {
+    NSMutableDictionary *identities=[NSMutableDictionary new];
+    if(!IHSharingIsReady(sharing))return identities;
+    for(id name in sharing[@"InternalInterfaces"])if(IHSharingInterfaceName(name)){
+        unsigned index=if_nametoindex([name UTF8String]);if(index)identities[name]=@(index);
+    }
+    return identities;
+}
+static inline BOOL IHSharingRecordedInterfacesQuiet(NSDictionary *sharing,NSDictionary *identities,struct ifaddrs *head) {
+    if(![sharing[@"InternalInterfaces"] isKindOfClass:NSArray.class])return NO;
+    NSMutableSet *names=[NSMutableSet setWithArray:sharing[@"InternalInterfaces"]];[names addObjectsFromArray:identities.allKeys?:@[]];
+    for(id name in names){
+        if(!IHSharingInterfaceName(name))return NO;
+        unsigned expected=[identities[name] unsignedIntValue],current=if_nametoindex([name UTF8String]);
+        // 名称已被下一轮接口复用时，不能把新接口当成本轮已清理的对象。
+        if(expected&&current&&expected!=current)return NO;
+        BOOL found=NO;
+        for(struct ifaddrs *p=head;p;p=p->ifa_next)if(p->ifa_name&&!strcmp(p->ifa_name,[name UTF8String])){
+            found=YES;if(p->ifa_flags&(IFF_UP|IFF_RUNNING))return NO;
+        }
+        if(current&&!found)return NO;
+    }
+    return YES;
+}
 static inline BOOL IHSharingRetiredControl(NSDictionary *sharing) {
-    // 系统已进入不可用/关闭状态后，SC可能仍保留已经销毁的网桥名称。
-    if(![sharing[@"UState"] isEqual:@1022]||![@[@1020,@1021] containsObject:sharing[@"State"]?:@0]||
+    // 关闭状态1022也可能保留已销毁的网桥名称，须与关闭意图、客户端和内核状态共同核实。
+    if(![sharing[@"UState"] isEqual:@1022]||![@[@1020,@1021,@1022] containsObject:sharing[@"State"]?:@0]||
        !IHSharingHasNoClients(sharing)||![sharing[@"InternalInterfaces"] isKindOfClass:NSArray.class]||
        ![sharing[@"ExternalInterfaces"] isKindOfClass:NSArray.class])return NO;
-    for(id name in sharing[@"InternalInterfaces"]){
-        if(![name isKindOfClass:NSString.class]||![name hasPrefix:@"bridge"]||[name length]<=6||
-           [[name substringFromIndex:6] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound)return NO;
-    }
+    for(id name in sharing[@"InternalInterfaces"])if(!IHSharingInterfaceName(name))return NO;
     return YES;
 }
 
@@ -85,7 +111,7 @@ static inline BOOL IHSharingIsUnavailableEmpty(NSDictionary *sharing) {
     BOOL stopped=IHSharingUnavailableWithoutBridge(sharing,head);freeifaddrs(head);return stopped;
 }
 // 缺失、未知或仍有服务的状态不视为清理完成。
-static inline BOOL IHSharingIsStopped(NSDictionary *sharing) {
+static inline BOOL IHSharingIsStoppedWithInterfaces(NSDictionary *sharing,NSDictionary *identities) {
     struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;
     BOOL stopped=([sharing[@"UState"] isKindOfClass:NSNumber.class]&&
         [sharing[@"UState"] intValue]==1022&&
@@ -93,5 +119,8 @@ static inline BOOL IHSharingIsStopped(NSDictionary *sharing) {
         [sharing[@"InternalInterfaces"] count]==0)||IHSharingRetiredControl(sharing)||IHSharingUnavailableWithoutBridge(sharing,head);
     // 仅在关闭意图明确、没有客户端时，允许已不活动但仍保留UP标志的AP对象。
     BOOL inactiveAllowed=[sharing[@"UState"] isEqual:@1022]&&IHSharingHasNoClients(sharing);
-    stopped=stopped&&IHSharingKernelInterfacesQuiet(head,inactiveAllowed);freeifaddrs(head);return stopped;
+    stopped=stopped&&IHSharingRecordedInterfacesQuiet(sharing,identities,head)&&IHSharingKernelInterfacesQuiet(head,inactiveAllowed);freeifaddrs(head);return stopped;
+}
+static inline BOOL IHSharingIsStopped(NSDictionary *sharing) {
+    return IHSharingIsStoppedWithInterfaces(sharing,@{});
 }
