@@ -1,5 +1,5 @@
 #pragma once
-#import "IHNativeVPNProtocol.h"
+#import "IHSharingRuntime.h"
 #import "IHSharingState.h"
 #include <arpa/inet.h>
 #include <sys/file.h>

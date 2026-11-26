@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
-#import "../common/IHNativeVPNProtocol.h"
-#import "../common/IHNamedVPN16.h"
+#import "../common/IHSharingRuntime.h"
+#import "../common/IHUSBInterfaces.h"
 #import "../common/IHLiveSharing.h"
 #include <notify.h>
 #include <xpc/xpc.h>
@@ -38,8 +38,8 @@ static NSString *IHSafeExternal(const char *value){
 static void IHWriteDiagnostic(NSString *source,NSString *iface,NSString *original,NSString *selected,NSString *result){
  @autoreleasepool{
   // 不保存整个调用参数、原始XPC对象、热点密码、SSID、客户端或流量内容。
-  NSString *nonce=[source isEqual:@"vpn"]?IHNativeReadJSON(IHSourceRuntimePath)[@"nativeSession"]:@"";
-  NSDictionary *value=@{@"source":source?:@"",@"interface":iface?:@"",@"originalExternal":original?:@"",@"newExternal":selected?:@"",@"apiResult":result?:@"",@"sessionNonce":nonce?:@"",@"build":@(IHSourcePolicyBuild),@"packageVersion":@(IH_BUILD_VERSION),@"named16":@YES,@"hookInstalled":@(IHHookInstalled),@"pid":@(getpid()),@"process":NSProcessInfo.processInfo.processName,@"time":@(NSDate.date.timeIntervalSince1970)};
+  NSString *nonce=IHNativeReadJSON(IHSourceRuntimePath)[@"liveNonce"]?:@"";
+  NSDictionary *value=@{@"source":source?:@"",@"interface":iface?:@"",@"originalExternal":original?:@"",@"newExternal":selected?:@"",@"apiResult":result?:@"",@"sessionNonce":nonce?:@"",@"build":@(IHSourcePolicyBuild),@"packageVersion":@(IH_BUILD_VERSION),@"hookInstalled":@(IHHookInstalled),@"pid":@(getpid()),@"process":NSProcessInfo.processInfo.processName,@"time":@(NSDate.date.timeIntervalSince1970)};
   NSData *data=[NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:NULL];if(!data)return;
   NSString *temporary=[IHDiagnosticPath stringByAppendingFormat:@".%d.%@.tmp",getpid(),NSUUID.UUID.UUIDString];
   int fd=open(temporary.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(fd<0)return;
@@ -92,7 +92,7 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   if(!internal||!IHValidInterface(@(internal)))return IHOriginalStart(client,external,mode,bridge,parameters);
   uint64_t deviceType=xpc_dictionary_get_uint64(parameters,"deviceType");
   BOOL wifi=!IHUSBProcess&&!strncmp(internal,"ap",2)&&deviceType==3;
-  BOOL usb=IHUSBProcess&&deviceType==5&&IH16USBPort(@(internal));
+  BOOL usb=IHUSBProcess&&deviceType==5&&IHUSBDeviceTetheringPort(@(internal));
   if(!wifi&&!usb)return IHOriginalStart(client,external,mode,bridge,parameters);
   BOOL present=NO;NSString *failure=nil;NSDictionary *runtime=IHReadRuntime(&present,&failure);
   if(!present|| (runtime&&![runtime[@"enabled"] boolValue]))return IHOriginalStart(client,external,mode,bridge,parameters);
@@ -103,7 +103,7 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   if([source isKindOfClass:NSString.class]&&[source isEqual:@"cellular"]&&![runtime[@"liveSwitch"] isEqual:@1])return IHOriginalStart(client,external,mode,bridge,parameters);
   NSString *upstream=runtime[@"upstream"];
   if([runtime[@"liveSwitch"] isEqual:@1]){
-   NSDictionary *live=IHLiveRuntime(),*misd=IHNativeReadJSON(IH16MisdState);
+   NSDictionary *live=IHLiveRuntime(),*misd=IHNativeReadJSON(IHSharingHookStatePath);
    if(!live||!IHLiveIdentityReady(live)||![misd[@"liveSwitchReady"] isEqual:@YES]||![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]){
     IHWriteDiagnostic(source,@(internal),original,@"",@"liveUpstreamNotReady");return false;
    }
@@ -118,54 +118,12 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
    Boolean accepted=IHOriginalStart(client,NULL,201,bridge,copy);
    IHWriteDiagnostic(source,@(internal),original,live[@"upstream"],accepted?@"accepted":@"rejected");return accepted;
   }
-  // 仅用已实测的系统原生路由/NAT；不创建PF规则、不route-to、不搬运报文。
-  if([source isKindOfClass:NSString.class]&&[source isEqual:@"vpn"]){
-   if(![runtime[@"kernelBackendVersion"] isEqual:@4]){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"legacyAuthorizationVersionRejected");return false;}
-   {
-    NSDictionary *session=IH16ActiveSession();
-    if(!session){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"legacySessionNotReady");if([runtime[@"allowLegacyStart"] boolValue])notify_post(IH16StartNotification);return false;}
-    // 开启AP会短暂重配上游；仅等待本轮授权收敛，后续严格检查照常执行。
-    if(mode==201){
-     double deadline=IHMonotonicTime()+2.5;
-     do{
-      NSDictionary *current=IH16ActiveSession();
-      if(![current[@"nonce"] isEqual:session[@"nonce"]])break;
-      BOOL ipv6=IHNativeIPv6Enabled(current);
-      if(IH16VPNIdentityMatches(current[@"binding"],ipv6)&&IH16VPNRoutesMatch(current[@"binding"],ipv6))break;
-      usleep(50000);
-     }while(IHMonotonicTime()<deadline);
-     session=IH16ActiveSession();
-     if(!session){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"legacySessionNotReady");return false;}
-    }
-    NSString *selected=session[@"binding"][@"interface"],*transport=usb?@"usb":@"wifi",*prefix=session[@"prefixes"][transport]?:session[@"prefix"];
-    NSDictionary *subnet=session[@"ipv4Subnets"][transport];
-    if(!subnet){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"legacySubnetAuthorizationRejected");return false;}
-    xpc_object_t scoped=xpc_copy(parameters);xpc_dictionary_set_string(scoped,"interfaceIPv4Address",[subnet[@"address"] UTF8String]);xpc_dictionary_set_string(scoped,"networkMask",[subnet[@"mask"] UTF8String]);xpc_dictionary_set_string(scoped,"startAddress",[subnet[@"start"] UTF8String]);xpc_dictionary_set_string(scoped,"endAddress",[subnet[@"end"] UTF8String]);
-    void *image=dlopen(NULL,RTLD_NOW);const char **natSymbol=image?dlsym(image,"netrbClientNat66Param"):NULL,**prefixSymbol=image?dlsym(image,"netrbClientRaPrefix"):NULL;
-    if(session&&!IHNativeIPv6Enabled(session)){
-     BOOL valid=mode==201&&[selected isEqual:upstream]&&natSymbol&&IH16VPNIdentityMatches(session[@"binding"],NO)&&IH16VPNRoutesMatch(session[@"binding"],NO);
-     if(!valid){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"vpnIPv4AuthorizationRejected");return false;}
-     xpc_object_t copy=xpc_copy(scoped);xpc_dictionary_set_value(copy,*natSymbol,NULL);
-     Boolean accepted=IHOriginalStart(client,selected.UTF8String,mode,bridge,copy);
-     IHWriteDiagnostic(@"vpn",@(internal),original,selected,accepted?@"accepted":@"rejected");return accepted;
-    }
-    struct in6_addr network={0};NSArray *parts=[prefix componentsSeparatedByString:@"/"];
-    BOOL valid=mode==201&&session&&[selected isEqual:upstream]&&IH16IdentityMatches(session[@"binding"])&&natSymbol&&prefixSymbol&&parts.count==2&&[parts[1] isEqual:@"64"]&&inet_pton(AF_INET6,[parts[0] UTF8String],&network)==1&&network.s6_addr[0]==0xfd;
-    if(!valid){IHWriteDiagnostic(@"vpn",@(internal),original,@"",@"vpnNamed16AuthorizationRejected");return false;}
-    xpc_object_t copy=xpc_copy(scoped),nat=xpc_dictionary_create(NULL,NULL,0);
-    network.s6_addr[15]=1;char gateway[INET6_ADDRSTRLEN];if(!inet_ntop(AF_INET6,&network,gateway,sizeof(gateway)))return false;
-    xpc_dictionary_set_string(copy,"interfaceIPv6Address",gateway);
-    xpc_dictionary_set_string(nat,*prefixSymbol,[parts[0] UTF8String]);xpc_dictionary_set_value(copy,*natSymbol,nat);
-    Boolean accepted=IHOriginalStart(client,selected.UTF8String,mode,bridge,copy);
-    IHWriteDiagnostic(@"vpn",@(internal),original,selected,accepted?@"accepted":@"rejected");return accepted;
-   }
-  }
   if(![source isKindOfClass:NSString.class]||![source isEqual:@"wifi"]||!IHValidInterface(upstream)||![upstream isEqual:@"en0"]||!IHUpstreamReady(upstream)){
    IHWriteDiagnostic([source isKindOfClass:NSString.class]&&[@[@"wifi",@"vpn",@"cellular"] containsObject:source]?source:@"",@"ap1",original,@"",@"upstreamRejected");return false;
   }
   if(wifi&&!IHWiFiRankInstalled){IHWriteDiagnostic(@"wifi",@(internal),original,@"",@"wifiRankHookNotReady");return false;}
   // 由misd的具名Wi-Fi控制面固定en0，进入原生前缀共享分支，不激活蜂窝。
-  NSDictionary *misd=IHNativeReadJSON(IH16MisdState);
+  NSDictionary *misd=IHNativeReadJSON(IHSharingHookStatePath);
   if(![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]||![misd[@"wifiPrefixReady"] boolValue]||!IHNativeProcess([misd[@"pid"] intValue],"misd")){IHWriteDiagnostic(@"wifi",@(internal),original,@"",@"nativeWiFiPrefixNotReady");return false;}
   xpc_object_t copy=xpc_copy(parameters);xpc_dictionary_set_value(copy,"nat66Param",NULL);
   Boolean accepted=IHOriginalStart(client,NULL,mode,bridge,copy);

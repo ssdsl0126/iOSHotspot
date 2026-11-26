@@ -39,7 +39,6 @@ static IHWiFiScanScope IHWiFiAutoJoinScope(id parameters){
     NSDictionary *runtime=IHReadRuntime(&present,&failure);if(!runtime||![runtime[@"enabled"] boolValue])return scope;
     BOOL authorized=NO;
     if([runtime[@"liveSwitch"] isEqual:@1])authorized=IHLiveRuntime()!=nil;
-    else if([runtime[@"source"] isEqual:@"vpn"])authorized=IH16ActiveSession()!=nil;
     else authorized=[runtime[@"source"] isEqual:@"wifi"]&&[runtime[@"upstream"] isEqual:@"en0"];
     if(!authorized)return scope;
     BOOL ap=NO,bridge=NO;struct ifaddrs *head=NULL;if(getifaddrs(&head))return scope;

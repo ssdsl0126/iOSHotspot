@@ -44,12 +44,12 @@ The steps below include the Chinese labels used in the current app UI.
 | VPN | Connect the VPN first, wait for its tunnel, addresses and routes to become ready, then start the hotspot. |
 | Automatic (自动) | Follow available connections in this order: **connected VPN → connected Wi-Fi → cellular**. |
 
-Automatic mode rebuilds the hotspot when switching upstreams, so clients may briefly disconnect. It will not restart the hotspot after you manually turn it off. With a fixed VPN source, the hotspot stops if the VPN disconnects or the primary tunnel changes, avoiding a switch to another network.
+Automatic and VPN modes share the same forwarding backend and preserve the wireless connection and client addresses when switching upstreams. Automatic mode will not restart the hotspot after you manually turn it off. With a fixed VPN source, a VPN disconnect pauses forwarding while keeping the hotspot available. Forwarding resumes when the VPN is ready, without falling back to a direct connection.
 
 ### VPN options
 
 - **自动开启 VPN** (Automatically Connect VPN): when the source is fixed to **VPN**, requests a connection to the VPN currently selected by the system. Automatic source mode only follows existing connections and does not initiate VPN connections.
-- **VPN IPv6 共享** (VPN IPv6 Sharing): off by default. To use it, stop the hotspot, confirm that IPv6 is enabled and working in the VPN with valid addresses and routes, enable this option, then restart the hotspot.
+- **VPN IPv6 共享** (VPN IPv6 Sharing): off by default and can be changed while the hotspot is running. The VPN must support IPv6 with valid addresses and routes.
 
 VPN IPv6 Sharing only controls the VPN source. IPv6 for cellular and Wi-Fi sources depends on the upstream network and system prefix advertisements. Clients may obtain IPv6 later than IPv4.
 

@@ -1,5 +1,5 @@
 #pragma once
-#import "IHNativeVPNProtocol.h"
+#import "IHSharingRuntime.h"
 
 #define IHIPv6PrefixHistoryPath [IHDataDirectory stringByAppendingPathComponent:@"ipv6-prefix-history.json"]
 

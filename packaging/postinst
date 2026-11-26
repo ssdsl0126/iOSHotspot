@@ -33,6 +33,12 @@ for domain in system user/foreground user/501 gui/501; do
 done
 stage='准备 libroot 目录'
 "$helper" prepare
+stage='清理已停用的旧 VPN 会话记录'
+# preinst 已通过旧后台完成停用和回滚；旧二进制与注入配置由 dpkg 删除。
+for file in vpn-native-session.json vpn-native-state.json vpn-native-journal.json; do
+ rm -f "$(bootstrap_path "/var/lib/com.newbie.ioshotspot/$file")"
+done
+rm -f "$(bootstrap_path /var/run/com.newbie.ioshotspot/named16-misd.json)"
 plist=$(bootstrap_path /Library/LaunchDaemons/com.newbie.ioshotspot.plist)
 if [ "$roothide" = true ]; then
  stage='准备 RootHide launchd 路径'

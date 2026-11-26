@@ -18,11 +18,8 @@
 #include <sys/socket.h>
 extern char **environ;
 
-static const char *IHNativeNotification="com.newbie.ioshotspot.native-vpn-state";
-static const char *IHSourcePolicyBuild="native-live-ipv6-v1";
+static const char *IHSourcePolicyBuild="native-live-ipv6-v2";
 
-// 缺少选项时默认IPv4单栈，不自动开启IPv6共享。
-static BOOL IHNativeIPv6Enabled(NSDictionary *value){return [value[@"vpnIPv6"] boolValue];}
 static BOOL IHNativeBindingMatches(NSDictionary *expected,NSDictionary *current,BOOL ipv6){
  if(ipv6)return IHKernelVPNMatches(expected,current);
  if(!expected.count||!current.count)return NO;
@@ -65,28 +62,29 @@ static BOOL IHNativeProcess(pid_t pid,const char *expected){
  int(*processName)(int,void*,uint32_t)=dlsym(RTLD_DEFAULT,"proc_name");char name[64]={0};
  return pid>1&&kill(pid,0)==0&&processName&&processName(pid,name,sizeof(name))>0&&!strcmp(name,expected);
 }
-static NSDictionary *IHNativeEntities(NSDictionary *binding){
- NSString *service=binding[@"serviceID"];if(![service isKindOfClass:NSString.class]||!service.length)return @{};
- NSMutableDictionary *values=[NSMutableDictionary new];for(NSString *entity in @[@"IPv4",@"IPv6",@"DNS"]){NSString *key=[NSString stringWithFormat:@"State:/Network/Service/%@/%@",service,entity];values[key]=IHKernelVPNStore(key);}return values;
+static BOOL IHHasIPv6Address(NSString *name,NSString *text){
+ struct in6_addr address={0};if(inet_pton(AF_INET6,text.UTF8String,&address)!=1)return NO;struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;BOOL found=NO;
+ for(struct ifaddrs *p=head;p;p=p->ifa_next)if(p->ifa_addr&&p->ifa_addr->sa_family==AF_INET6&&!strcmp(p->ifa_name,name.UTF8String)&&!memcmp(&((struct sockaddr_in6*)p->ifa_addr)->sin6_addr,&address,sizeof(address))){found=YES;break;}
+ freeifaddrs(head);return found;
 }
-static NSDictionary *IHNativeEntitiesForMode(NSDictionary *binding,BOOL ipv6){
- if(ipv6)return IHNativeEntities(binding);
- NSMutableDictionary *values=[NSMutableDictionary new];NSString *service=binding[@"serviceID"];
- for(NSString *entity in @[@"IPv4",@"DNS"]){NSString *key=[NSString stringWithFormat:@"State:/Network/Service/%@/%@",service,entity];values[key]=IHKernelVPNStore(key);}return values;
-}
-static BOOL IHNativeBindingValid(NSDictionary *session){
- NSDictionary *binding=session[@"binding"],*entities=session[@"entities"];NSString *name=binding[@"interface"];
- BOOL ipv6=IHNativeIPv6Enabled(session);
- if(!IHKernelVPNName(name)||!if_nametoindex(name.UTF8String)||if_nametoindex(name.UTF8String)!=[binding[@"interfaceIndex"] unsignedIntValue]||entities.count!=(ipv6?3:2))return NO;
- for(NSString *key in entities)if(![entities[key] isEqual:IHKernelVPNStore(key)])return NO;
- return IHKernelRoutesMatch([binding[@"interfaceIndex"] unsignedIntValue],ipv6&&[binding[@"ipv6addresses"] count]>0);
-}
-static NSDictionary *IHNativeFamilyPolicySession(void){
- NSDictionary *session=IHNativeReadJSON(IHNativeSessionPath),*state=IHNativeReadJSON(IHNativeStatePath),*runtime=IHNativeReadJSON(IHSourceRuntimePath);
- if(!session.count||![runtime[@"enabled"] boolValue]||![runtime[@"source"] isEqual:@"vpn"]||![runtime[@"nativeSession"] isEqual:session[@"nonce"]]||![state[@"nonce"] isEqual:session[@"nonce"]])return nil;
- if([session[@"parentPID"] intValue]<=1||[state[@"parentPID"] intValue]!=[session[@"parentPID"] intValue]||IHNativeIPv6Enabled(runtime)!=IHNativeIPv6Enabled(session))return nil;
- // 此函数只收紧IPv6门控；进程退出到清理完成之间仍按可信root会话记录保持阻断。
- return session;
+
+static BOOL IHVPNIdentityMatches(NSDictionary *expected){
+ NSString *name=expected[@"interface"],*service=expected[@"serviceID"];
+ if(!IHKernelVPNName(name)||!if_nametoindex(name.UTF8String)||if_nametoindex(name.UTF8String)!=[expected[@"interfaceIndex"] unsignedIntValue])return NO;
+ for(NSString *entity in @[@"IPv4",@"IPv6",@"DNS"]){
+  NSDictionary *value=IHKernelVPNStore([NSString stringWithFormat:@"State:/Network/Service/%@/%@",service,entity]);
+  NSString *field=[entity isEqual:@"DNS"]?@"ServerAddresses":@"Addresses",*reference=[entity isEqual:@"DNS"]?@"dnsServers":[entity isEqual:@"IPv4"]?@"ipv4addresses":@"ipv6addresses";
+  if(![entity isEqual:@"DNS"]&&![value[@"InterfaceName"] isEqual:name])return NO;
+  if(![[value[field] sortedArrayUsingSelector:@selector(compare:)] isEqual:expected[reference]])return NO;
+ }
+ NSMutableArray *v4=[NSMutableArray new],*v6=[NSMutableArray new];struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;
+ for(struct ifaddrs *p=head;p;p=p->ifa_next){
+  if(!p->ifa_addr||strcmp(p->ifa_name,name.UTF8String)||(p->ifa_flags&(IFF_UP|IFF_RUNNING|IFF_POINTOPOINT))!=(IFF_UP|IFF_RUNNING|IFF_POINTOPOINT))continue;
+  char buffer[INET6_ADDRSTRLEN];if(p->ifa_addr->sa_family==AF_INET&&inet_ntop(AF_INET,&((struct sockaddr_in*)p->ifa_addr)->sin_addr,buffer,sizeof(buffer)))[v4 addObject:@(buffer)];
+  if(p->ifa_addr->sa_family==AF_INET6){struct in6_addr *ip=&((struct sockaddr_in6*)p->ifa_addr)->sin6_addr;
+   if(!IN6_IS_ADDR_UNSPECIFIED(ip)&&!IN6_IS_ADDR_LOOPBACK(ip)&&!IN6_IS_ADDR_LINKLOCAL(ip)&&!IN6_IS_ADDR_MULTICAST(ip)&&inet_ntop(AF_INET6,ip,buffer,sizeof(buffer)))[v6 addObject:@(buffer)];}
+ }freeifaddrs(head);
+ return [[v4 sortedArrayUsingSelector:@selector(compare:)] isEqual:expected[@"ipv4addresses"]]&&[[v6 sortedArrayUsingSelector:@selector(compare:)] isEqual:expected[@"ipv6addresses"]];
 }
 static int IHNativeSetForwarding(int family,int value){return sysctlbyname(family==AF_INET?"net.inet.ip.forwarding":"net.inet6.ip6.forwarding",NULL,NULL,&value,sizeof(value));}
 static NSString *IHNativeIfconfigUntil(NSArray<NSString*> *arguments,double deadline,NSError **error){

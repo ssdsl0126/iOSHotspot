@@ -65,7 +65,7 @@ static BOOL IHPreferencesSupported(void) {
     [self.compatibilitySpecifier setProperty:@([self.compatibilityState[@"available"] boolValue] && !self.changing) forKey:@"enabled"];
     [rows addObject:self.compatibilitySpecifier];
     PSSpecifier *vpnGroup = [PSSpecifier groupSpecifierWithName:@"VPN 共享"];
-    [vpnGroup setProperty:@"自动来源按 VPN、Wi-Fi、蜂窝的优先级跟随已有连接，不主动连接 VPN。自动开启 VPN 仅用于固定 VPN 来源。IPv6 更改前请先关闭热点。" forKey:@"footerText"];
+    [vpnGroup setProperty:@"自动来源按 VPN、Wi-Fi、蜂窝的优先级跟随已有连接，不主动连接 VPN。自动开启 VPN 仅用于固定 VPN 来源。IPv6 共享可在热点运行时切换。" forKey:@"footerText"];
     [rows addObject:vpnGroup];
     self.autoVPNSpecifier = [PSSpecifier preferenceSpecifierNamed:@"自动开启 VPN" target:self set:@selector(setAutoVPN:specifier:) get:@selector(readAutoVPN:) detail:Nil cell:PSSwitchCell edit:Nil];
     [self.autoVPNSpecifier setProperty:@([self.actualStatus[@"ok"] boolValue] && ([self.actualStatus[@"vpnAutoConnect"][@"supported"] boolValue] || [self.actualStatus[@"config"][@"autoVPN"] boolValue]) && ![self.actualStatus[@"source"] isEqual:@"auto"] && !self.changing) forKey:@"enabled"];

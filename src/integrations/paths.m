@@ -70,7 +70,7 @@ static BOOL IHVerifyHooks(void) {
         NSDictionary *source=IHHookState(IHSourceHookPath,"wifid");
         wifi = source!=nil;
         usb = IHHookState(IHUSBSourceHookPath,"UserEventAgent")!=nil;
-        misd = IHHookState(IH16MisdState,"misd")!=nil;
+        misd = IHHookState(IHSharingHookStatePath,"misd")!=nil;
         NSDictionary *rankState=IHHookState(IHWiFiRankStatePath,"wifid");
         NSString *autoJoinPath=[IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-autojoin.json"];
         NSDictionary *autoJoinState=IHHookState(autoJoinPath,"wifid");

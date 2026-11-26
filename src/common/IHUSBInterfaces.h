@@ -67,3 +67,9 @@ static inline NSDictionary *IHUSBInterfaceInventory(NSString *targetUDID) {
     release(iterator);dlclose(library);
     return @{@"ok":@YES,@"networkMutation":@NO,@"targetFiltered":@(expected.length>0),@"interfaces":result};
 }
+
+static BOOL IHUSBDeviceTetheringPort(NSString *name){
+ for(NSDictionary *item in IHUSBInterfaceInventory(nil)[@"interfaces"])
+  if([item[@"role"] isEqual:@"deviceTethering"]&&[item[@"name"] isEqual:name]&&[item[@"ifindex"] unsignedIntValue]==if_nametoindex(name.UTF8String))return YES;
+ return NO;
+}

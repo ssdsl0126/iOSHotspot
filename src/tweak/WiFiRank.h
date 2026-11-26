@@ -32,7 +32,6 @@ static unsigned IHWiFiRankContext(void){
     BOOL wifiReady=IHUpstreamReady(@"en0")&&[IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue];
     BOOL vpnAuthorized=NO;
     if([runtime[@"liveSwitch"] isEqual:@1])vpnAuthorized=IHLiveRuntime()!=nil;
-    else if([runtime[@"source"] isEqual:@"vpn"])vpnAuthorized=IH16ActiveSession()!=nil;
     if(!IHWiFiRankSourceAuthorized(runtime,@"en0",vpnAuthorized))return 0;
     BOOL requested=[IHKernelVPNStore(@"com.apple.MobileInternetSharing")[@"UState"] isEqual:@1023];
     if(!wifiReady)return accessPoint||requested?3:0;

@@ -1,7 +1,7 @@
 #import "WiFiPrefix.h"
 #import "../common/IHLiveSharing.h"
 #include <notify.h>
-#import "../common/IHNativeVPNProtocol.h"
+#import "../common/IHSharingRuntime.h"
 #import "../common/IHWiFiPrefixProtocol.h"
 #include <objc/runtime.h>
 #include <dispatch/dispatch.h>

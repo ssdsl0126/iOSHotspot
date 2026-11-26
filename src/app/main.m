@@ -424,7 +424,7 @@ typedef NS_ENUM(NSInteger, IHPage) {
         ], [source isEqual:@"auto"]?@"优先使用已连接 VPN，其次是已连接 Wi-Fi，最后是蜂窝。来源变化时会重建热点，客户端可能短暂断开；手动关闭后不会自行重开。":@"VPN 就绪后才启动共享。断开或主隧道改变后会关闭热点，避免回落到其他网络。");
         NSMutableDictionary *automatic = [[self toggleRow:@"自动开启 VPN" value:[config[@"autoVPN"] boolValue] action:@"autoVPN"] mutableCopy];
         automatic[@"disabled"] = @([source isEqual:@"auto"] || (![status[@"vpnAutoConnect"][@"supported"] boolValue] && ![config[@"autoVPN"] boolValue]));
-        add(@"VPN 设置", @[automatic, [self toggleRow:@"VPN IPv6 共享" value:[config[@"vpnIPv6"] boolValue] action:@"vpnIPv6"]], @"自动模式只跟随已有连接，不主动连接 VPN。“自动开启 VPN”用于固定 VPN 来源。IPv6 共享默认关闭，更改前请先关闭 VPN 热点。");
+        add(@"VPN 设置", @[automatic, [self toggleRow:@"VPN IPv6 共享" value:[config[@"vpnIPv6"] boolValue] action:@"vpnIPv6"]], @"自动模式只跟随已有连接，不主动连接 VPN。“自动开启 VPN”用于固定 VPN 来源。IPv6 共享默认关闭，可在热点运行时切换。");
     } else if (self.page == IHPageRules) {
         NSInteger idle = [config[@"idleMinutes"] integerValue];
         NSInteger battery = [config[@"lowBatteryPercent"] integerValue];
