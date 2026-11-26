@@ -1,6 +1,7 @@
 #import "../common/IHPaths.h"
 #import "../common/IHProtocol.h"
 #import "../common/IHTimeouts.h"
+#import "../common/IHSharingState.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -84,15 +85,26 @@ static BOOL IHVerifyHooks(void) {
     return NO;
 }
 static BOOL IHVerifyService(void) {
-    double deadline = IHMonotonicTime() + 15;
+    // 安装重载系统服务后，首次原生初始化可能晚于模块加载；只等待同一后台，不重启或重装。
+    double deadline = IHMonotonicTime() + 45;
+    NSError *lastError=nil;
     do {
-        NSDictionary *status = IHRequest(@{@"command":@"status"}, NULL);
+        NSDictionary *status = IHRequest(@{@"command":@"status"}, &lastError);
         if ([status[@"ok"] boolValue] && [status[@"version"] isEqual:@(IH_BUILD_VERSION)]) {
             puts("iOSHotspot: installed daemon version responds through libroot IPC"); return YES;
         }
         usleep(250000);
     } while (IHMonotonicTime() < deadline);
-    fprintf(stderr, "iOSHotspot: installed daemon failed its IPC readiness check\n"); return NO;
+    fprintf(stderr, "iOSHotspot: installed daemon did not complete startup and recovery: %s\n",lastError.localizedDescription.UTF8String?:"network recovery still pending"); return NO;
+}
+static BOOL IHVerifyStoppedRadio(void) {
+    void *image=dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",RTLD_NOW);
+    CFPropertyListRef(*copy)(const void*,CFStringRef)=image?dlsym(image,"SCDynamicStoreCopyValue"):NULL;
+    id sharing=copy?CFBridgingRelease(copy(NULL,CFSTR("com.apple.MobileInternetSharing"))):nil;
+    if(![sharing isKindOfClass:NSDictionary.class]||!IHSharingHasNoClients(sharing)||!IHSharingIsStopped(sharing)){
+        fprintf(stderr,"iOSHotspot: shared interfaces are active or their stopped state is unconfirmed\n");return NO;
+    }
+    puts("iOSHotspot: stopped radio confirmed; preserved journal will be recovered by the installed daemon");return YES;
 }
 int main(int argc, char **argv) { @autoreleasepool {
     umask(0077); NSError *error = nil;
@@ -112,5 +124,6 @@ int main(int argc, char **argv) { @autoreleasepool {
     }
     if (argc == 2 && !strcmp(argv[1], "verify-hooks")) return IHVerifyHooks() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-service")) return IHVerifyService() ? 0 : 1;
+    if (argc == 2 && !strcmp(argv[1], "verify-stopped-radio")) return IHVerifyStoppedRadio() ? 0 : 1;
     return 2;
 } }

@@ -1,5 +1,6 @@
 #pragma once
 #import <Foundation/Foundation.h>
+#import "IHInterfaceMedia.h"
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <arpa/inet.h>
@@ -13,17 +14,37 @@ static inline BOOL IHSharingIsReady(NSDictionary *sharing) {
 }
 
 // SC先发布关闭时，无线口和网桥可能仍在执行旧会话的清理。
-static inline BOOL IHSharingKernelInterfacesDown(struct ifaddrs *head) {
+static inline BOOL IHSharingKernelInterfacesQuiet(struct ifaddrs *head,BOOL allowInactiveAP) {
     for(struct ifaddrs *p=head;p;p=p->ifa_next){
         if(!p->ifa_name||!(p->ifa_flags&(IFF_UP|IFF_RUNNING)))continue;
         const char *name=p->ifa_name;
         if(name[0]=='a'&&name[1]=='p'&&name[2]>='0'&&name[2]<='9'){
             const char *suffix=name+2;while(*suffix>='0'&&*suffix<='9')suffix++;
-            if(!*suffix)return NO;
+            if(!*suffix&&!(allowInactiveAP&&IHInterfaceMediaInactive(name)))return NO;
         }
         if(strncmp(name,"bridge",6)||!p->ifa_addr||p->ifa_addr->sa_family!=AF_INET)continue;
         uint32_t address=ntohl(((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr);
         if(address&&(address>>16)!=0xa9fe)return NO;
+    }
+    return YES;
+}
+static inline BOOL IHSharingKernelInterfacesDown(struct ifaddrs *head) {
+    // 启动中的AP即使媒体尚未活动，也不能被当作可重试的空壳。
+    return IHSharingKernelInterfacesQuiet(head,NO);
+}
+
+static inline BOOL IHSharingHasNoClients(NSDictionary *sharing) {
+    id current=sharing[@"Hosts"][@"Current"];
+    return [current isKindOfClass:NSNumber.class]&&[current integerValue]==0;
+}
+static inline BOOL IHSharingRetiredControl(NSDictionary *sharing) {
+    // 系统已进入不可用/关闭状态后，SC可能仍保留已经销毁的网桥名称。
+    if(![sharing[@"UState"] isEqual:@1022]||![@[@1020,@1021] containsObject:sharing[@"State"]?:@0]||
+       !IHSharingHasNoClients(sharing)||![sharing[@"InternalInterfaces"] isKindOfClass:NSArray.class]||
+       ![sharing[@"ExternalInterfaces"] isKindOfClass:NSArray.class])return NO;
+    for(id name in sharing[@"InternalInterfaces"]){
+        if(![name isKindOfClass:NSString.class]||![name hasPrefix:@"bridge"]||[name length]<=6||
+           [[name substringFromIndex:6] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound)return NO;
     }
     return YES;
 }
@@ -69,6 +90,8 @@ static inline BOOL IHSharingIsStopped(NSDictionary *sharing) {
     BOOL stopped=([sharing[@"UState"] isKindOfClass:NSNumber.class]&&
         [sharing[@"UState"] intValue]==1022&&
         [sharing[@"InternalInterfaces"] isKindOfClass:NSArray.class]&&
-        [sharing[@"InternalInterfaces"] count]==0)||IHSharingUnavailableWithoutBridge(sharing,head);
-    stopped=stopped&&IHSharingKernelInterfacesDown(head);freeifaddrs(head);return stopped;
+        [sharing[@"InternalInterfaces"] count]==0)||IHSharingRetiredControl(sharing)||IHSharingUnavailableWithoutBridge(sharing,head);
+    // 仅在关闭意图明确、没有客户端时，允许已不活动但仍保留UP标志的AP对象。
+    BOOL inactiveAllowed=[sharing[@"UState"] isEqual:@1022]&&IHSharingHasNoClients(sharing);
+    stopped=stopped&&IHSharingKernelInterfacesQuiet(head,inactiveAllowed);freeifaddrs(head);return stopped;
 }

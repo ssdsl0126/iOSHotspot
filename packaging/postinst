@@ -33,11 +33,6 @@ for domain in system user/foreground user/501 gui/501; do
 done
 stage='准备 libroot 目录'
 "$helper" prepare
-stage='清理已停用的旧 VPN 会话记录'
-# preinst 已通过旧后台完成停用和回滚；旧二进制与注入配置由 dpkg 删除。
-for file in vpn-native-session.json vpn-native-state.json vpn-native-journal.json; do
- rm -f "$(bootstrap_path "/var/lib/com.newbie.ioshotspot/$file")"
-done
 rm -f "$(bootstrap_path /var/run/com.newbie.ioshotspot/named16-misd.json)"
 plist=$(bootstrap_path /Library/LaunchDaemons/com.newbie.ioshotspot.plist)
 if [ "$roothide" = true ]; then
@@ -93,6 +88,15 @@ stage='启动项目后台'
 launchctl bootstrap system "$plist"
 stage='核对后台通信'
 "$helper" verify-service
+stage='完成旧会话回滚'
+# 旧版可能已关闭无线，但被迟到的接口发布阻塞；新版沿用原恢复日志完成停用。
+daemon=$(bootstrap_path /usr/libexec/ioshotspotd)
+"$daemon" disable >/dev/null
+test ! -e "$(bootstrap_path /var/lib/com.newbie.ioshotspot/network-journal.json)"
+stage='清理已停用的旧 VPN 会话记录'
+for file in vpn-native-session.json vpn-native-state.json vpn-native-journal.json; do
+ rm -f "$(bootstrap_path "/var/lib/com.newbie.ioshotspot/$file")"
+done
 killall -TERM iOSHotspot 2>/dev/null || true
 # 设置在部分系统上会保留旧进程并忽略普通退出信号，必须重新启动才能加载本次的具名入口Hook。
 # 这里只结束设置应用，不重载Wi-Fi或热点服务。

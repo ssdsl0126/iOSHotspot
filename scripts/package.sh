@@ -47,6 +47,9 @@ done
 "$SIGNER" -Spackaging/vpn-connect-entitlements.plist "$STAGE/var/jb/usr/libexec/ioshotspot-vpn-connect"
 mkdir -p "$STAGE/DEBIAN"
 cp packaging/{control,preinst,postinst,prerm} "$STAGE/DEBIAN/"
+# 控制归档在preinst前由dpkg解开；复用已签名路径助手，兼容仍含旧停机判定的已安装版本。
+cp "$STAGE/var/jb/usr/libexec/ioshotspot-paths" "$STAGE/DEBIAN/ioshotspot-preflight"
+chmod 755 "$STAGE/DEBIAN/ioshotspot-preflight"
 chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm}
 PACKAGE="$OUTPUT/com.newbie.ioshotspot_${VERSION}_iphoneos-arm64.deb"
 dpkg-deb --root-owner-group -b "$STAGE" "$PACKAGE"
