@@ -75,7 +75,8 @@ static BOOL IHVerifyHooks(void) {
         NSString *autoJoinPath=[IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-autojoin.json"];
         NSDictionary *autoJoinState=IHHookState(autoJoinPath,"wifid");
         rank=[rankState[@"pid"] isEqual:source[@"pid"]]&&[rankState[@"installed"] isEqual:@YES];
-        autoJoin=[autoJoinState[@"pid"] isEqual:source[@"pid"]]&&[autoJoinState[@"installed"] isEqual:@YES]&&[autoJoinState[@"wrappers"] unsignedIntegerValue]>0;
+        // 回调可能在首次扫描时才注册；安装验证Hook及保护状态就绪，调用计数留作运行验收。
+        autoJoin=[autoJoinState[@"pid"] isEqual:source[@"pid"]]&&[autoJoinState[@"installed"] isEqual:@YES]&&[autoJoinState[@"interactionReady"] isEqual:@YES];
         if (wifi && usb && misd && rank && autoJoin) { puts("iOSHotspot: all three hook hosts and Wi-Fi hooks loaded the installed version"); return YES; }
         usleep(250000);
     }

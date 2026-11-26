@@ -1,14 +1,13 @@
 #pragma once
 #import <objc/runtime.h>
 #import "../common/IHWiFiAutoJoinPolicy.h"
+#import "../common/IHWiFiInteraction.h"
 
 // 所有系统入口均按类名/selector解析，不使用固件地址或对象字段偏移。
 @interface NSObject (IHWiFiAutoJoinAPI)
 + (id)sharedInstance;
 - (NSUInteger)misChannel;
 - (NSUInteger)channel;
-- (BOOL)isCarPlay;
-- (BOOL)isAnyCallInProgress;
 - (id)channels;
 @end
 
@@ -24,6 +23,7 @@ static BOOL IHWiFiAutoJoinUsesChannelMonitor;
 static NSUInteger IHWiFiAutoJoinWrappers,IHWiFiAutoJoinScans,IHWiFiAutoJoinOverrides,IHWiFiAutoJoinCrossChannelOverrides;
 static NSString *IHWiFiAutoJoinPath;
 static NSString *IHWiFiAutoJoinFailure;
+static IHWiFiInteraction *IHWiFiInteractionState;
 
 static void IHWiFiAutoJoinDiagnostic(void){
     NSDictionary *value;
@@ -31,6 +31,7 @@ static void IHWiFiAutoJoinDiagnostic(void){
         @"build":@"native-requested-channel-v3",@"wrappers":@(IHWiFiAutoJoinWrappers),@"scans":@(IHWiFiAutoJoinScans),
         @"filterOverrides":@(IHWiFiAutoJoinOverrides),@"crossChannelOverrides":@(IHWiFiAutoJoinCrossChannelOverrides),@"pid":@(getpid()),@"time":@(NSDate.date.timeIntervalSince1970),
         @"profile":IHWiFiAutoJoinUsesChannelMonitor?@"ap-state-monitor":@"native-scan-candidates",
+        @"interactionProfile":IHWiFiInteractionState.profile?:@"",@"interactionReady":@(IHWiFiInteractionState.ready),
         @"error":IHWiFiAutoJoinFailure?:@"",@"privateOffsets":@NO,@"manualAssociation":@NO};}
     IHNativeWriteRuntimeJSON(IHWiFiAutoJoinPath,value);
 }
@@ -52,14 +53,14 @@ static IHWiFiScanScope IHWiFiAutoJoinScope(id parameters){
     }
     freeifaddrs(head);
     BOOL associated=[IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue];
-    id monitor=[NSClassFromString(@"WiFiUserInteractionMonitor") sharedInstance];
+    BOOL carPlay=NO,callActive=NO;if(![IHWiFiInteractionState readCarPlay:&carPlay callActive:&callActive])return scope;
     NSUInteger channel=0;
     if(IHWiFiAutoJoinUsesChannelMonitor){
         channel=[(id)[NSClassFromString(@"WiFiSoftApStateMonitor") sharedInstance] misChannel];
-        if(!IHWiFiAutoJoinAllowed(runtime,authorized,ap,bridge,associated,[monitor isCarPlay],[monitor isAnyCallInProgress],channel))return scope;
+        if(!IHWiFiAutoJoinAllowed(runtime,authorized,ap,bridge,associated,carPlay,callActive,channel))return scope;
     }else{
         // 旧系统没有AP信道getter；仅使用原生扫描请求中的合法2.4GHz对象，不猜测或缓存AP信道。
-        if(!IHWiFiAutoJoinContextAllowed(runtime,authorized,ap,bridge,associated,[monitor isCarPlay],[monitor isAnyCallInProgress]))return scope;
+        if(!IHWiFiAutoJoinContextAllowed(runtime,authorized,ap,bridge,associated,carPlay,callActive))return scope;
     }
     scope.accessPointChannel=channel;
     NSArray *channels=[parameters channels];if(![channels isKindOfClass:NSArray.class]||channels.count>64)return scope;
@@ -96,23 +97,17 @@ static void IHWiFiSetScanHandler(id object,SEL selector,id value){
     IHWiFiOriginalScanSetter(object,selector,wrapper);
     @synchronized(IHWiFiAutoJoinLock){IHWiFiAutoJoinWrappers++;}IHWiFiAutoJoinDiagnostic();
 }
-static BOOL IHWiFiAutoJoinMethod(Class cls,NSString *name,unsigned count,const char *returnType){
-    Method method=cls?class_getInstanceMethod(cls,NSSelectorFromString(name)):NULL;
-    if(!method||method_getNumberOfArguments(method)!=count)return NO;
-    char *type=method_copyReturnType(method);BOOL valid=type&&strchr(returnType,type[0]);free(type);return valid;
-}
 static BOOL IHInstallWiFiAutoJoin(void){
     IHWiFiAutoJoinLock=[NSObject new];IHWiFiAutoJoinPath=[IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-autojoin.json"];
     Class manager=NSClassFromString(@"CWFAutoJoinManager"),channel=NSClassFromString(@"CWFChannel");
     Class monitor=NSClassFromString(@"WiFiSoftApStateMonitor"),interaction=NSClassFromString(@"WiFiUserInteractionMonitor");
     IHWiFiAutoJoinUsesChannelMonitor=monitor!=Nil;
-    if(!IHWiFiAutoJoinMethod(manager,@"setScanForNetworksHandler:",3,"v")||
-       !IHWiFiAutoJoinMethod(channel,@"is2GHz",2,"Bc")||!IHWiFiAutoJoinMethod(channel,@"channel",2,"QIC")||
-       !IHWiFiAutoJoinMethod(NSClassFromString(@"CWFScanParameters"),@"channels",2,"@")||
-       !IHWiFiAutoJoinMethod(interaction,@"isCarPlay",2,"Bc")||
-       !IHWiFiAutoJoinMethod(interaction,@"isAnyCallInProgress",2,"Bc")||
-       !IHWiFiAutoJoinMethod(object_getClass(interaction),@"sharedInstance",2,"@")||
-       (monitor&&(!IHWiFiAutoJoinMethod(monitor,@"misChannel",2,"QIC")||!IHWiFiAutoJoinMethod(object_getClass(monitor),@"sharedInstance",2,"@")))){
+    IHWiFiInteractionState=[[IHWiFiInteraction alloc] initWithMonitorClass:interaction carSessionClass:NSClassFromString(@"CARSessionStatus") onReady:^{IHWiFiAutoJoinDiagnostic();}];
+    if(!IHWiFiNamedMethod(manager,@"setScanForNetworksHandler:",3,"v")||
+       !IHWiFiNamedMethod(channel,@"is2GHz",2,"Bc")||!IHWiFiNamedMethod(channel,@"channel",2,"QIC")||
+       !IHWiFiNamedMethod(NSClassFromString(@"CWFScanParameters"),@"channels",2,"@")||
+       !IHWiFiInteractionState||
+       (monitor&&(!IHWiFiNamedMethod(monitor,@"misChannel",2,"QIC")||!IHWiFiNamedMethod(object_getClass(monitor),@"sharedInstance",2,"@")))){
         IHWiFiAutoJoinFailure=@"requiredNamedMethodUnavailable";IHWiFiAutoJoinDiagnostic();return NO;
     }
     void(*hook)(Class,SEL,IMP,IMP*)=dlsym(RTLD_DEFAULT,"MSHookMessageEx");if(!hook){IHWiFiAutoJoinFailure=@"hookRuntimeUnavailable";IHWiFiAutoJoinDiagnostic();return NO;}
