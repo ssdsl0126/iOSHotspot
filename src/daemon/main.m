@@ -93,6 +93,8 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  _clients=[[IHClients alloc]initWithQueue:dispatch_get_main_queue()];_seenClientPackets=[NSMutableDictionary dictionary];
  NSData *saved=[NSData dataWithContentsOfFile:journalPath];if(saved){id v=[NSJSONSerialization JSONObjectWithData:saved options:0 error:nil];if([v isKindOfClass:NSDictionary.class])_baseline=v;else _lastError=@"恢复日志损坏，禁止启动新的网络修改。";}
  __weak IHService *weak=self;_network.changed=^{[weak event];};_clients.changed=^{[weak collectClients];[weak announce];};
+ static int resumeCacheToken=-1;
+ if(resumeCacheToken<0)notify_register_dispatch(IHWiFiResumeCacheNotification,&resumeCacheToken,dispatch_get_main_queue(),^(int token){[weak announce];});
  [self writeSharingRuntimeEnabled:NO error:nil];
  // 服务重启后先恢复项目拥有的网络变化，再允许新会话，避免残留转发。
  if(_baseline){NSError *error=nil;if([_network restoreBaseline:_baseline error:&error]){[[NSFileManager defaultManager]removeItemAtPath:journalPath error:nil];_baseline=nil;}else _lastError=error.localizedDescription?:@"网络恢复未完成。";}

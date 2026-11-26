@@ -7,6 +7,7 @@
 #define IHWiFiResumeNotification "com.newbie.ioshotspot.resume-wifi"
 #define IHWiFiResumeCancelNotification "com.newbie.ioshotspot.cancel-wifi-resume"
 #define IHWiFiResumeAvailableNotification "com.newbie.ioshotspot.wifi-resume-available"
+#define IHWiFiResumeCacheNotification "com.newbie.ioshotspot.wifi-resume-cache-changed"
 #define IHWiFiResumeTargetNotification "com.newbie.ioshotspot.wifi-resume-target"
 static inline BOOL IHWiFiResumeSourceAllowed(NSString *source) {
     return [source isEqual:@"auto"] || [source isEqual:@"vpn"];

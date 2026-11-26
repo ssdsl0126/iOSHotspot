@@ -148,7 +148,7 @@ __attribute__((constructor)) static void IHInstallSourceHook(void){
   void (*hook)(void*,void*,void**)=dlsym(RTLD_DEFAULT,"MSHookFunction");
   if(!hook){void *substrate=dlopen(IHJailbreakPath(@"/usr/lib/libsubstrate.dylib").fileSystemRepresentation,RTLD_NOW);if(substrate)hook=dlsym(substrate,"MSHookFunction");}
   if(!hook){IHWriteDiagnostic(@"",@"",@"",@"",@"hookRuntimeUnavailable");return;}
-  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiDisassociation(hook);IHInstallWiFiAutoJoin();IHInstallWiFiResume(hook);}
+  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiDisassociation(hook);IHInstallWiFiAutoJoin();IHInstallWiFiResume();}
   hook(target,(void*)&IHStart,(void**)&IHOriginalStart);IHHookInstalled=IHOriginalStart!=NULL;
   IHWriteDiagnostic(@"",@"",@"",@"",IHHookInstalled?@"ready":@"hookInstallFailed");
  }

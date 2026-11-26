@@ -1,14 +1,18 @@
 #pragma once
 #import "../common/IHWiFiResume.h"
 
-static int (*IHResumeOriginalAssociate)(void*,CFDictionaryRef,CFStringRef);
-static int (*IHResumeOriginalBind)(void*,CFStringRef);
-static int (*IHResumeOriginalClose)(void*);
+static int (*IHResumeBind)(void*,CFStringRef);
+static int (*IHResumeClose)(void*);
 static int (*IHResumeOpen)(void**);
 static int (*IHResumeAssociate)(void*,CFDictionaryRef,CFStringRef);
 static int (*IHResumeScan)(void*,CFArrayRef*,CFDictionaryRef);
+static int (*IHResumeCopyCurrentNetwork)(void*,CFDictionaryRef*);
+static CFTypeRef (*IHResumeNetworkCreate)(CFAllocatorRef,CFDictionaryRef);
+static CFStringRef (*IHResumeNetworkCopyPassword)(CFTypeRef);
+static Boolean (*IHResumeNetworkRequiresPassword)(CFTypeRef);
+static SCDynamicStoreRef IHResumeStore;
+static dispatch_source_t IHResumeWarmTimer;
 static NSObject *IHResumeLock;
-static NSMutableSet<NSValue*> *IHResumeStationHandles;
 static CFDictionaryRef IHResumeParameters;
 static CFStringRef IHResumePassword;
 static BOOL IHResumeInstalled;
@@ -45,56 +49,42 @@ static void IHWiFiResumeDiagnostic(void) {
     NSDictionary *value;
     @synchronized(IHResumeLock){value=@{@"packageVersion":@(IH_BUILD_VERSION),@"installed":@(IHResumeInstalled),
         @"cacheReady":@(IHResumeParameters!=NULL),@"requests":@(IHResumeRequests),@"attempts":@(IHResumeAttempts),
-        @"lastResult":@(IHResumeLastResult),@"lastScanResult":@(IHResumeLastScan),@"pid":@(getpid()),@"privateOffsets":@NO};}
+        @"lastResult":@(IHResumeLastResult),@"lastScanResult":@(IHResumeLastScan),@"pid":@(getpid()),@"privateOffsets":@NO,@"driverHooks":@NO};}
     IHNativeWriteRuntimeJSON(IHWiFiResumeStatePath,value);
 }
-static int IHWiFiResumeBind(void *handle,CFStringRef name) {
-    int result=IHResumeOriginalBind(handle,name);
+static void IHWiFiResumeClearCache(void) {
     @synchronized(IHResumeLock){
-        NSValue *key=[NSValue valueWithPointer:handle];
-        if(!result&&name&&CFGetTypeID(name)==CFStringGetTypeID()&&CFEqual(name,CFSTR("en0")))
-            [IHResumeStationHandles addObject:key];
-        else [IHResumeStationHandles removeObject:key];
+        if(IHResumeParameters)CFRelease(IHResumeParameters);IHResumeParameters=NULL;
+        if(IHResumePassword)CFRelease(IHResumePassword);IHResumePassword=NULL;
+        if(IHResumeTargetToken>=0)notify_set_state(IHResumeTargetToken,0);
     }
-    return result;
-}
-static int IHWiFiResumeClose(void *handle) {
-    @synchronized(IHResumeLock){[IHResumeStationHandles removeObject:[NSValue valueWithPointer:handle]];}
-    return IHResumeOriginalClose(handle);
-}
-static int IHWiFiResumeAssociate(void *handle,CFDictionaryRef parameters,CFStringRef password) {
-    BOOL station=NO;
-    @synchronized(IHResumeLock){station=[IHResumeStationHandles containsObject:[NSValue valueWithPointer:handle]];}
-    CFDictionaryRef snapshot=station&&parameters&&CFGetTypeID(parameters)==CFDictionaryGetTypeID()?CFDictionaryCreateCopy(NULL,parameters):NULL;
-    CFStringRef secret=snapshot&&password&&CFGetTypeID(password)==CFStringGetTypeID()?(CFStringRef)CFRetain(password):NULL;
-    int result=IHResumeOriginalAssociate(handle,parameters,password);
-    if(!result&&snapshot&&(!password||secret)){IHWiFiResumeCache(snapshot,secret,NO);IHWiFiResumeDiagnostic();}
-    if(snapshot)CFRelease(snapshot);if(secret)CFRelease(secret);
-    return result;
+    IHWiFiResumeDiagnostic();notify_post(IHWiFiResumeCacheNotification);
 }
 static void IHWiFiResumeWarmCurrentNetwork(void) {
-    // wifid重载时STA可能已经在线，不能要求用户先手动断开一次来建立缓存。
-    // MobileWiFi同步查询只在独立后台队列执行，不能反向阻塞wifid的managerQueue。
     @autoreleasepool{
-        void *image=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW);
-        CFTypeRef(*create)(CFAllocatorRef,int)=image?dlsym(image,"WiFiManagerClientCreate"):NULL;
-        CFArrayRef(*devices)(CFTypeRef)=image?dlsym(image,"WiFiManagerClientCopyDevices"):NULL;
-        CFStringRef(*name)(CFTypeRef)=image?dlsym(image,"WiFiDeviceClientGetInterfaceName"):NULL;
-        CFTypeRef(*current)(CFTypeRef)=image?dlsym(image,"WiFiDeviceClientCopyCurrentNetwork"):NULL;
-        CFDictionaryRef(*record)(CFTypeRef)=image?dlsym(image,"WiFiNetworkCopyRecord"):NULL;
-        CFStringRef(*password)(CFTypeRef)=image?dlsym(image,"WiFiNetworkCopyPassword"):NULL;
-        if(!create||!devices||!name||!current||!record||!password)return;
-        CFTypeRef manager=create(NULL,0);if(!manager)return;CFArrayRef list=devices(manager);
-        if(list&&CFGetTypeID(list)==CFArrayGetTypeID())for(CFIndex i=0;i<CFArrayGetCount(list);i++){
-            CFTypeRef device=CFArrayGetValueAtIndex(list,i);CFStringRef interface=name(device);
-            if(!interface||!CFEqual(interface,CFSTR("en0")))continue;
-            CFTypeRef network=current(device);if(!network)continue;
-            CFDictionaryRef parameters=record(network);CFStringRef secret=password(network);
-            if(parameters)IHWiFiResumeCache(parameters,secret,YES);
-            if(parameters)CFRelease(parameters);if(secret)CFRelease(secret);CFRelease(network);break;
+        if(!IHUpstreamReady(@"en0")||![IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue])return;
+        // 直接读取驱动当前网络；不在wifid中创建会向自身同步查询的MobileWiFi客户端。
+        void *handle=NULL;CFDictionaryRef parameters=NULL;
+        int result=IHResumeOpen(&handle);
+        if(!result&&handle){
+            result=IHResumeBind(handle,CFSTR("en0"));
+            if(!result)result=IHResumeCopyCurrentNetwork(handle,&parameters);
+            IHResumeClose(handle);
         }
-        if(list)CFRelease(list);CFRelease(manager);IHWiFiResumeDiagnostic();
+        if(result||!parameters){if(parameters)CFRelease(parameters);return;}
+        if(!IHWiFiResumeRecordFingerprint(parameters)){CFRelease(parameters);IHWiFiResumeClearCache();return;}
+        CFTypeRef network=IHResumeNetworkCreate(NULL,parameters);
+        if(!network){CFRelease(parameters);IHWiFiResumeClearCache();return;}
+        CFStringRef secret=IHResumeNetworkCopyPassword(network);
+        BOOL ready=secret||!IHResumeNetworkRequiresPassword(network);
+        if(ready)IHWiFiResumeCache(parameters,secret,NO);
+        else IHWiFiResumeClearCache();
+        if(secret)CFRelease(secret);CFRelease(network);CFRelease(parameters);
+        IHWiFiResumeDiagnostic();if(ready)notify_post(IHWiFiResumeCacheNotification);
     }
+}
+static void IHWiFiResumeNetworkChanged(SCDynamicStoreRef store,CFArrayRef changes,void *context) {
+    IHWiFiResumeWarmCurrentNetwork();
 }
 static int IHWiFiResumeScanNetwork(void *handle,CFDictionaryRef parameters) {
     // 控制中心关闭或缓存过期后，驱动可能已没有目标BSS。扫描原上游的原生信道，不能直接依赖旧缓存。
@@ -131,14 +121,14 @@ static void IHWiFiResumeAttempt(unsigned generation,unsigned attempt) {
         // 新句柄由API创建并关闭；不访问驱动对象字段，不借用系统未完成请求的句柄。
         void *handle=NULL;int result=IHResumeOpen(&handle),scanResult=0;
         if(!result&&handle){
-            result=IHResumeOriginalBind(handle,CFSTR("en0"));
+            result=IHResumeBind(handle,CFSTR("en0"));
             if(!result&&generation==atomic_load(&IHResumeGeneration)&&IHWiFiResumeContext()){
                 scanResult=IHWiFiResumeScanNetwork(handle,parameters);
                 if(generation!=atomic_load(&IHResumeGeneration)||!IHWiFiResumeContext())result=ECANCELED;
                 else
                 result=IHResumeAssociate(handle,parameters,password);
             }
-            IHResumeOriginalClose(handle);
+            IHResumeClose(handle);
         }
         CFRelease(parameters);if(password)CFRelease(password);
         @synchronized(IHResumeLock){IHResumeAttempts++;IHResumeLastResult=result;IHResumeLastScan=scanResult;}
@@ -154,27 +144,36 @@ static void *IHWiFiResumeSymbol(void *image,const char *name) {
     return !strcmp(info.dli_fname,"/usr/sbin/wifid")||
         !strcmp(info.dli_fname,"/System/Library/PrivateFrameworks/IO80211.framework/IO80211")?target:NULL;
 }
-static BOOL IHInstallWiFiResume(void(*hook)(void*,void*,void**)) {
-    IHResumeLock=[NSObject new];IHResumeStationHandles=[NSMutableSet new];
+static BOOL IHInstallWiFiResume(void) {
+    IHResumeLock=[NSObject new];
     const char *images[]={NULL,"/System/Library/PrivateFrameworks/IO80211.framework/IO80211"};
-    void *bind=NULL,*close=NULL,*associate=NULL;
     for(unsigned i=0;i<2;i++){
         void *image=dlopen(images[i],RTLD_NOW);
         IHResumeOpen=IHWiFiResumeSymbol(image,"Apple80211Open");
+        IHResumeBind=IHWiFiResumeSymbol(image,"Apple80211BindToInterface");
+        IHResumeClose=IHWiFiResumeSymbol(image,"Apple80211Close");
         IHResumeAssociate=IHWiFiResumeSymbol(image,"Apple80211Associate");
         IHResumeScan=IHWiFiResumeSymbol(image,"Apple80211Scan");
-        bind=IHWiFiResumeSymbol(image,"Apple80211BindToInterface");close=IHWiFiResumeSymbol(image,"Apple80211Close");
-        associate=IHWiFiResumeSymbol(image,"Apple80211AssociateAsync");
-        if(IHResumeOpen&&IHResumeAssociate&&IHResumeScan&&bind&&close&&associate)break;
+        IHResumeCopyCurrentNetwork=IHWiFiResumeSymbol(image,"Apple80211CopyCurrentNetwork");
+        if(IHResumeOpen&&IHResumeBind&&IHResumeClose&&IHResumeAssociate&&IHResumeScan&&IHResumeCopyCurrentNetwork)break;
     }
-    if(!hook||!IHResumeOpen||!IHResumeAssociate||!IHResumeScan||!bind||!close||!associate){IHWiFiResumeDiagnostic();return NO;}
+    void *wifi=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW);
+    IHResumeNetworkCreate=wifi?dlsym(wifi,"WiFiNetworkCreate"):NULL;
+    IHResumeNetworkCopyPassword=wifi?dlsym(wifi,"WiFiNetworkCopyPassword"):NULL;
+    IHResumeNetworkRequiresPassword=wifi?dlsym(wifi,"WiFiNetworkRequiresPassword"):NULL;
+    if(!IHResumeOpen||!IHResumeBind||!IHResumeClose||!IHResumeAssociate||!IHResumeScan||!IHResumeCopyCurrentNetwork||
+       !IHResumeNetworkCreate||!IHResumeNetworkCopyPassword||!IHResumeNetworkRequiresPassword){IHWiFiResumeDiagnostic();return NO;}
     if(notify_register_check(IHWiFiResumeTargetNotification,&IHResumeTargetToken)!=NOTIFY_STATUS_OK){IHWiFiResumeDiagnostic();return NO;}
-    hook(bind,(void*)IHWiFiResumeBind,(void**)&IHResumeOriginalBind);
-    hook(close,(void*)IHWiFiResumeClose,(void**)&IHResumeOriginalClose);
-    hook(associate,(void*)IHWiFiResumeAssociate,(void**)&IHResumeOriginalAssociate);
-    IHResumeInstalled=IHResumeOriginalBind&&IHResumeOriginalClose&&IHResumeOriginalAssociate;
-    if(!IHResumeInstalled){IHWiFiResumeDiagnostic();return NO;}
+    // 关联入口可能只是很短的原生转接函数，不能为缓存参数改写其指令。
     IHResumeQueue=dispatch_queue_create("com.newbie.ioshotspot.wifi-resume",DISPATCH_QUEUE_SERIAL);
+    void *sc=dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",RTLD_NOW);
+    SCDynamicStoreRef(*create)(CFAllocatorRef,CFStringRef,SCDynamicStoreCallBack,SCDynamicStoreContext*)=sc?dlsym(sc,"SCDynamicStoreCreate"):NULL;
+    Boolean(*keys)(SCDynamicStoreRef,CFArrayRef,CFArrayRef)=sc?dlsym(sc,"SCDynamicStoreSetNotificationKeys"):NULL;
+    Boolean(*queue)(SCDynamicStoreRef,dispatch_queue_t)=sc?dlsym(sc,"SCDynamicStoreSetDispatchQueue"):NULL;
+    if(!create||!keys||!queue){IHWiFiResumeDiagnostic();return NO;}
+    IHResumeStore=create(NULL,CFSTR("iOSHotspot WiFi resume lifecycle"),IHWiFiResumeNetworkChanged,NULL);
+    if(!IHResumeStore||!keys(IHResumeStore,(__bridge CFArrayRef)@[@"State:/Network/Interface/en0/Link",@"State:/Network/Interface/en0/IPv4",@"State:/Network/Interface/en0/AirPort"],NULL)||
+       !queue(IHResumeStore,IHResumeQueue)){if(IHResumeStore){CFRelease(IHResumeStore);IHResumeStore=NULL;}IHWiFiResumeDiagnostic();return NO;}
     dispatch_queue_t events=dispatch_queue_create("com.newbie.ioshotspot.wifi-resume-events",DISPATCH_QUEUE_SERIAL);
     int cancel=notify_register_dispatch(IHWiFiResumeCancelNotification,&IHResumeCancelToken,events,^(int token){atomic_fetch_add(&IHResumeGeneration,1);});
     int resume=notify_register_dispatch(IHWiFiResumeNotification,&IHResumeToken,events,^(int token){
@@ -184,6 +183,11 @@ static BOOL IHInstallWiFiResume(void(*hook)(void*,void*,void**)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),IHResumeQueue,^{IHWiFiResumeAttempt(generation,1);});
     });
     IHResumeInstalled=cancel==NOTIFY_STATUS_OK&&resume==NOTIFY_STATUS_OK;
-    if(IHResumeInstalled)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),IHResumeQueue,^{IHWiFiResumeWarmCurrentNetwork();});
+    if(IHResumeInstalled){
+        IHResumeWarmTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,IHResumeQueue);
+        dispatch_source_set_timer(IHResumeWarmTimer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),5*NSEC_PER_SEC,100*NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(IHResumeWarmTimer,^{BOOL missing;@synchronized(IHResumeLock){missing=IHResumeParameters==NULL;}if(missing)IHWiFiResumeWarmCurrentNetwork();});
+        dispatch_resume(IHResumeWarmTimer);
+    }
     IHWiFiResumeDiagnostic();return IHResumeInstalled;
 }
