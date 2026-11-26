@@ -48,14 +48,23 @@ static NSDictionary *IHLiveRuntime(void){
     [[name substringFromIndex:6] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound))return nil;
  return value;
 }
-static BOOL IHLiveIdentityReady(NSDictionary *value){
+static BOOL IHLiveInterfaceIdentityReady(NSDictionary *value){
  if(!value.count)return NO;NSString *name=value[@"upstream"];
  unsigned index=if_nametoindex(name.UTF8String);if(!index||index!=[value[@"liveInterfaceIndex"] unsignedIntValue])return NO;
  if([value[@"source"] isEqual:@"vpn"]){
-  return IHNativeBindingMatches(value[@"vpnBinding"],IHKernelVPNBinding(),NO)&&IHKernelRoutesMatch(index,NO);
+  return IHNativeBindingMatches(value[@"vpnBinding"],IHKernelVPNBinding(),NO);
  }
  if([value[@"source"] isEqual:@"wifi"]&&![IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue])return NO;
- return IHKernelRoutesMatch(index,NO);
+ return YES;
+}
+static BOOL IHLiveIdentityReady(NSDictionary *value){
+ return IHLiveInterfaceIdentityReady(value)&&IHKernelRoutesMatch([value[@"liveInterfaceIndex"] unsignedIntValue],NO);
+}
+// 无线初始化可与系统路由发布并行；放行数据仍使用上面的完整路由身份检查。
+static BOOL IHLiveStartIdentityReady(NSDictionary *value){
+ if(!IHLiveInterfaceIdentityReady(value))return NO;
+ if([value[@"liveRadioRequested"] isEqual:@YES]&&[value[@"liveGateOpen"] isEqual:@NO])return YES;
+ return IHKernelRoutesMatch([value[@"liveInterfaceIndex"] unsignedIntValue],NO);
 }
 static BOOL IHLiveGatePolicy(NSDictionary *value,int family,BOOL identityReady){
  return [value[@"liveGateOpen"] isEqual:@YES]&&identityReady&&

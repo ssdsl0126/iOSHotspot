@@ -105,7 +105,7 @@ static Boolean IHStart(void *client,const char *external,int mode,unsigned int b
   NSString *upstream=runtime[@"upstream"];
   if([runtime[@"liveSwitch"] isEqual:@1]){
    NSDictionary *live=IHLiveRuntime(),*misd=IHNativeReadJSON(IHSharingHookStatePath);
-   if(!live||!IHLiveIdentityReady(live)||![misd[@"liveSwitchReady"] isEqual:@YES]||![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]){
+   if(!live||!IHLiveStartIdentityReady(live)||![misd[@"liveSwitchReady"] isEqual:@YES]||![misd[@"sourcePolicyBuild"] isEqual:@(IHSourcePolicyBuild)]){
     IHWriteDiagnostic(source,@(internal),original,@"",@"liveUpstreamNotReady");return false;
    }
    xpc_object_t copy=xpc_copy(parameters);

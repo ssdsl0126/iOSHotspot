@@ -45,7 +45,7 @@ static BOOL IHWiFiRankRestore(void){
     BOOL stopped=[IHKernelVPNStore(@"com.apple.MobileInternetSharing")[@"UState"] isEqual:@1022];
     BOOL preserve=atomic_load(&IHWiFiRankPreservedStartup)&&stopped&&IHUpstreamReady(@"en0")&&
         [IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue];
-    // iOS15 启动保护保留了真实 STA；关闭 AP 后不能在同一个控制对象上遗留 Never 断言。
+    // 启动保护保留了真实 STA；关闭 AP 后不能在同一个控制对象上遗留 Never 断言。
     if((IHWiFiRankApplied||preserve)&&!IHOriginalPrimaryRank(IHWiFiRankInterface,preserve?IHWiFiRankDefault:IHWiFiRankNever))return NO;
     if(stopped)atomic_store(&IHWiFiRankPreservedStartup,false);
     CFRelease(IHWiFiRankInterface);IHWiFiRankInterface=NULL;if(IHWiFiRankApplied)IHWiFiRankRestorations++;IHWiFiRankApplied=NO;IHWiFiRankDiagnostic();return YES;

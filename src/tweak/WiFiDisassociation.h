@@ -1,6 +1,6 @@
 #pragma once
 
-// iOS15 在启动 SoftAP 前主动断开 STA；只保护已授权热点的短暂启动窗口。
+// 旧系统在启动 SoftAP 前可能主动断开 STA；只保护已授权热点的短暂启动窗口。
 static int (*IHOriginalWiFiDisassociateExt)(void *,CFDictionaryRef);
 static NSObject *IHWiFiDisassociationLock;
 static NSString *IHWiFiDisassociationSession;
@@ -54,14 +54,19 @@ static int IHWiFiDisassociateExt(void *handle,CFDictionaryRef parameters){
     }
 }
 static BOOL IHInstallWiFiDisassociation(void (*hook)(void*,void*,void**)){
-    // 其他系统仅有同名符号证据，未验证本次原因映射，继续保持既有行为。
-    if(NSProcessInfo.processInfo.operatingSystemVersion.majorVersion!=15)return NO;
-    // iOS15 的实际调用进入 wifid 自带实现；框架还有同名入口，不能混用。
-    void *image=dlopen(NULL,RTLD_NOW);
-    void *target=image?dlsym(image,"Apple80211DisassociateExt"):NULL;
-    Dl_info info={0};
-    if(!hook||!target||!dladdr(target,&info)||!info.dli_fname||strcmp(info.dli_fname,"/usr/sbin/wifid"))return NO;
-    IHWiFiDisassociationLock=[NSObject new];
-    hook(target,(void*)IHWiFiDisassociateExt,(void**)&IHOriginalWiFiDisassociateExt);
-    return IHOriginalWiFiDisassociateExt!=NULL;
+    // 所有系统按实际符号和依赖能力安装，不限制系统版本、不逐版本复制实现。
+    if(!IHWiFiRankInstalled||!hook)return NO;
+    const char *driver="/System/Library/PrivateFrameworks/IO80211.framework/IO80211";
+    const char *images[]={NULL,driver};
+    for(unsigned index=0;index<sizeof(images)/sizeof(images[0]);index++){
+        void *image=dlopen(images[index],RTLD_NOW);
+        void *target=image?dlsym(image,"Apple80211DisassociateExt"):NULL;Dl_info info={0};
+        // 排除MobileWiFi中的同名函数，只接受已验证的进程实现或驱动框架实现。
+        if(!target||!dladdr(target,&info)||!info.dli_fname||
+           (strcmp(info.dli_fname,"/usr/sbin/wifid")&&strcmp(info.dli_fname,driver)))continue;
+        IHWiFiDisassociationLock=[NSObject new];
+        hook(target,(void*)IHWiFiDisassociateExt,(void**)&IHOriginalWiFiDisassociateExt);
+        return IHOriginalWiFiDisassociateExt!=NULL;
+    }
+    return NO;
 }
