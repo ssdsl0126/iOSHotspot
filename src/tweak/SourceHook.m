@@ -82,6 +82,7 @@ static BOOL IHUpstreamReady(NSString *name){
  freeifaddrs(head);return ready;
 }
 #import "WiFiRank.h"
+#import "WiFiDisassociation.h"
 #import "WiFiAutoJoin.h"
 static Boolean IHStart(void *client,const char *external,int mode,unsigned int bridge,xpc_object_t parameters){
  @autoreleasepool{
@@ -143,7 +144,7 @@ __attribute__((constructor)) static void IHInstallSourceHook(void){
   void (*hook)(void*,void*,void**)=dlsym(RTLD_DEFAULT,"MSHookFunction");
   if(!hook){void *substrate=dlopen(IHJailbreakPath(@"/usr/lib/libsubstrate.dylib").fileSystemRepresentation,RTLD_NOW);if(substrate)hook=dlsym(substrate,"MSHookFunction");}
   if(!hook){IHWriteDiagnostic(@"",@"",@"",@"",@"hookRuntimeUnavailable");return;}
-  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiAutoJoin();}
+  if(!IHUSBProcess){IHInstallWiFiRank(hook);IHInstallWiFiDisassociation(hook);IHInstallWiFiAutoJoin();}
   hook(target,(void*)&IHStart,(void**)&IHOriginalStart);IHHookInstalled=IHOriginalStart!=NULL;
   IHWriteDiagnostic(@"",@"",@"",@"",IHHookInstalled?@"ready":@"hookInstallFailed");
  }

@@ -1,5 +1,6 @@
 #pragma once
 #import "../common/IHWiFiRankPolicy.h"
+#include <stdatomic.h>
 
 // 所有入口均按导出名称解析；不使用wifid内部对象布局、偏移或指令补丁。
 static Boolean (*IHOriginalPrimaryRank)(const void *,int);
@@ -10,6 +11,7 @@ static BOOL IHWiFiRankInstalled,IHWiFiRankApplied;
 static NSUInteger IHWiFiRankOverrides,IHWiFiRankRestorations;
 static int IHWiFiRankNotification=-1;
 static SCDynamicStoreRef IHWiFiRankStore;
+static atomic_bool IHWiFiRankPreservedStartup;
 
 static void IHWiFiRankDiagnostic(void){
     IHNativeWriteRuntimeJSON(IHWiFiRankStatePath,@{@"packageVersion":@(IH_BUILD_VERSION),@"build":@(IHSourcePolicyBuild),
@@ -40,8 +42,12 @@ static unsigned IHWiFiRankContext(void){
 }
 static BOOL IHWiFiRankRestore(void){
     if(!IHWiFiRankInterface)return YES;
-    // 恢复同一个系统对象原先请求的Never；释放本插件引用后，其生命周期继续由wifid管理。
-    if(IHWiFiRankApplied&&!IHOriginalPrimaryRank(IHWiFiRankInterface,IHWiFiRankNever))return NO;
+    BOOL stopped=[IHKernelVPNStore(@"com.apple.MobileInternetSharing")[@"UState"] isEqual:@1022];
+    BOOL preserve=atomic_load(&IHWiFiRankPreservedStartup)&&stopped&&IHUpstreamReady(@"en0")&&
+        [IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue];
+    // iOS15 启动保护保留了真实 STA；关闭 AP 后不能在同一个控制对象上遗留 Never 断言。
+    if((IHWiFiRankApplied||preserve)&&!IHOriginalPrimaryRank(IHWiFiRankInterface,preserve?IHWiFiRankDefault:IHWiFiRankNever))return NO;
+    if(stopped)atomic_store(&IHWiFiRankPreservedStartup,false);
     CFRelease(IHWiFiRankInterface);IHWiFiRankInterface=NULL;if(IHWiFiRankApplied)IHWiFiRankRestorations++;IHWiFiRankApplied=NO;IHWiFiRankDiagnostic();return YES;
 }
 static void IHWiFiRankReconcile(void){@autoreleasepool{@synchronized(IHWiFiRankLock){
