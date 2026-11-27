@@ -3,6 +3,7 @@
 #include <notify.h>
 #import "../common/IHSharingRuntime.h"
 #import "../common/IHWiFiPrefixProtocol.h"
+#import "../common/IHWiFiDataPlanPolicy.h"
 #include <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <ifaddrs.h>
@@ -53,6 +54,8 @@ static unsigned monitoredIndex;
 static NSString *lastError=@"";
 static BOOL (*originalRegister)(id,SEL,BOOL,void*,void*);
 static int (*originalActivate)(id,SEL,BOOL),(*originalName)(id,SEL,char*),(*originalStatus)(id,SEL,IHWiFiTetherStatus*);
+static int (*originalDataPlan)(id,SEL,BOOL*);
+static BOOL dataPlanHookReady;
 
 static IHWiFiPrefixOwner *currentOwner(void){@synchronized(stateLock){return owner;}}
 static BOOL wifiPolicy(void){
@@ -76,12 +79,21 @@ static unsigned wifiInterface(void){
  }
  freeifaddrs(head);return usable?if_nametoindex("en0"):0;
 }
+static int dataPlanWiFi(id self,SEL selector,BOOL *enabled){
+ int result=originalDataPlan(self,selector,enabled);
+ if(!enabled)return result;
+ NSDictionary *runtime=IHNativeReadJSON(IHSourceRuntimePath),*live=IHLiveRuntime();
+ BOOL wifiReady=wifiInterface()!=0&&[IHKernelVPNStore(@"State:/Network/Interface/en0/Link")[@"Active"] boolValue];
+ // 仅替代本插件Wi-Fi共享所需的套餐门槛，不改变真实蜂窝数据开关或蜂窝出口策略。
+ if(IHWiFiDataPlanAuthorized(runtime,wifiReady,IHLiveInterfaceIdentityReady(live))){*enabled=YES;return 0;}
+ return result;
+}
 static void fillStatus(IHWiFiTetherStatus *status,unsigned index){
  memset(status,0,sizeof(*status));status->carrier=1;status->user=1;status->available=index!=0;status->maxHosts=3;status->state=index?3:1;status->context=-1;
  if(index)strlcpy(status->interfaceName,managedInterface().UTF8String?:"en0",sizeof(status->interfaceName));
 }
 static void writeState(void){
- NSDictionary *value=@{@"ready":@(ready),@"active":@(currentOwner()!=nil),@"packageVersion":@(IH_BUILD_VERSION),@"sourcePolicyBuild":@(IHSourcePolicyBuild),@"pid":@(getpid()),@"interfaceIndex":@(monitoredIndex),@"monitoredBridges":@(captures.count),@"memberships":@(groups.count),@"lastError":lastError?:@"",@"time":@(NSDate.date.timeIntervalSince1970)};
+ NSDictionary *value=@{@"ready":@(ready),@"active":@(currentOwner()!=nil),@"dataPlanHookReady":@(dataPlanHookReady),@"packageVersion":@(IH_BUILD_VERSION),@"sourcePolicyBuild":@(IHSourcePolicyBuild),@"pid":@(getpid()),@"interfaceIndex":@(monitoredIndex),@"monitoredBridges":@(captures.count),@"memberships":@(groups.count),@"lastError":lastError?:@"",@"time":@(NSDate.date.timeIntervalSince1970)};
  IHNativeWriteRuntimeJSON(IHWiFiPrefixStatePath,value);
 }
 // 本队列独占pcap对象、套接字与订阅集合；关闭和读取不会并发。
@@ -249,6 +261,14 @@ BOOL IHWiFiPrefixInstall(void){
   if(i==0&&method&&(!argumentMatches(method,3,"^")||!argumentMatches(method,4,"^")))supported=NO;free(result);
  }
  if(supported){for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){hook(cls,sel_registerName(methods[i].selector),methods[i].replacement,methods[i].original);if(!*methods[i].original)supported=NO;}}
+ // 各系统按真实selector和ABI安装，不用系统版本白名单；缺少此能力不拆掉已有出口Hook。
+ Method plan=cls?class_getInstanceMethod(cls,sel_registerName("isDataPlanEnabled:")):NULL;
+ char *planResult=plan?method_copyReturnType(plan):NULL,*planOutput=plan?method_copyArgumentType(plan,2):NULL;
+ if(supported&&plan&&method_getNumberOfArguments(plan)==3&&planResult&&!strcmp(planResult,"i")&&
+    planOutput&&(!strcmp(planOutput,"^B")||!strcmp(planOutput,"^c"))){
+  hook(cls,sel_registerName("isDataPlanEnabled:"),(IMP)dataPlanWiFi,(IMP*)&originalDataPlan);dataPlanHookReady=originalDataPlan!=NULL;
+ }
+ free(planResult);free(planOutput);
  if(supported&&notify_register_dispatch("com.newbie.ioshotspot.changed",&liveToken,monitorQueue,^(int token){IHWiFiPrefixRefreshLive();})!=NOTIFY_STATUS_OK)supported=NO;
  if(supported){
   liveWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,monitorQueue);
