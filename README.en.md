@@ -21,6 +21,10 @@ Available functions depend on the device's runtime interfaces and the status sho
 2. Open and install it with a package manager such as Sileo or Zebra, and resolve dependencies when prompted. The package depends on `network-cmds` and `uikittools`.
 3. After installation, open **iOSHotspot** from the Home Screen.
 
+The installation script does not run `sbreload` or terminate SpringBoard. If a respring is needed, follow your package manager’s prompt or perform it manually.
+
+Installation attempts to reload module hosts and continues with a warning if a reload fails. Enabling management or starting the hotspot checks every required hook and reports all failed modules, services, and reasons. Complete results are written to the daemon log and included in diagnostic reports. Allow tweak injection into the listed services, remove any injection blocks, then restart userspace and try again.
+
 An iOSHotspot preference pane is also available in the Settings app. Its location may vary with your jailbreak and any tweak that groups preference panes.
 
 ## Start your first hotspot
@@ -73,6 +77,8 @@ In Apple's Shortcuts app, add a **URL** action followed by **Open URLs**, and us
 | Toggle the hotspot | `ios-hotspot://toggle` |
 
 You can also touch and hold the Home Screen app icon to start, stop or toggle the hotspot. With compatible CCSupport installed, add the iOSHotspot button through the system's Control Center editing interface.
+
+Tap the Control Center button to start or stop the hotspot. Touch and hold it to open the native system menu for Auto, Cellular, Wi-Fi or VPN, with a checkmark beside the current mode. Turn off the hotspot before changing modes; changes are rejected while it is on.
 
 ## Troubleshooting
 

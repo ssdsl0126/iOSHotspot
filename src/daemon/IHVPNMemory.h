@@ -16,10 +16,18 @@ static uint64_t IHMemoryRefreshCount;
 
 static NSDictionary *IHVPNMemoryCollect(BOOL discover) {
     uint64_t state = 0, events = 0;
-    if (IHMemoryEventToken >= 0) notify_get_state(IHMemoryEventToken, &state);
+    BOOL stateRead = IHMemoryEventToken >= 0 && notify_get_state(IHMemoryEventToken, &state) == NOTIFY_STATUS_OK;
     if (IHMemoryCountToken >= 0) notify_get_state(IHMemoryCountToken, &events);
     pid_t hostPID = (pid_t)(state >> 32);
-    BOOL ready = IHVPNMemoryEventMatches(state) && IHNativeProcess(hostPID, "runningboardd");
+    BOOL versionMatches = ((state >> 12) & 0xfffffu) == IHVPNMemoryBuildToken();
+    BOOL hostAlive = IHNativeProcess(hostPID, "runningboardd");
+    BOOL ready = stateRead && IHVPNMemoryEventMatches(state) && hostAlive;
+    NSString *error = @"";
+    if (!stateRead) error = @"无法读取 runningboardd 的模块就绪通知。";
+    else if (!state) error = @"未收到 runningboardd 的模块就绪通知，请确认该服务允许插件注入。";
+    else if (!versionMatches) error = @"runningboardd 中加载的 VPN 内存模块版本不匹配。";
+    else if (!hostAlive) error = @"模块就绪通知对应的 runningboardd 进程已失效。";
+    else if (!(state & 1)) error = @"runningboardd 的 memorystatus_control Hook 未安装成功。";
     if (discover) {
         NSMutableArray *found = [NSMutableArray new];
         int capacity = proc_listallpids(NULL, 0) + 128;
@@ -48,7 +56,7 @@ static NSDictionary *IHVPNMemoryCollect(BOOL discover) {
              @"backend":@"runningboard-event-hook", @"trigger":NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 16 ? @"jetsam-priority-event" : @"memory-limit-write", @"periodicPolling":@NO, @"physicalMemoryBytes":@(physical),
              @"capacityGB":@(IHVPNMemoryCapacityGB(physical)), @"targetMB":@(IHVPNMemoryLimitMB(physical)),
              @"vpnLimitEvents":@(events), @"eventRefreshes":@(IHMemoryRefreshCount), @"processes":live,
-             @"error":ready ? @"" : @"VPN 内存管理模块尚未就绪。"};
+             @"error":error};
 }
 #endif
 
