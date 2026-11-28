@@ -1,12 +1,15 @@
 #import "../common/IHPaths.h"
 #import "../common/IHProtocol.h"
 #import "../common/IHTimeouts.h"
+#import "../common/IHSharingState.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 #include <dlfcn.h>
 #include <signal.h>
+#include <notify.h>
+#import "../common/IHVPNMemoryEvents.h"
 
 static BOOL IHPathError(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"iOSHotspot.Paths" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
@@ -53,39 +56,74 @@ static BOOL IHInstallLaunchDaemon(NSError **error) {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:value format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     return data && IHWritePathData(data, path, 0644, error);
 }
-static BOOL IHHookLoaded(NSString *path, const char *process) {
+static NSDictionary *IHHookState(NSString *path, const char *process) {
     struct stat info;
-    if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0777) != 0600 || info.st_size > 32768) return NO;
+    if (lstat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0777) != 0600 || info.st_size > 32768) return nil;
     NSData *data = [NSData dataWithContentsOfFile:path];
     NSDictionary *value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![value isKindOfClass:NSDictionary.class] || ![value[@"packageVersion"] isEqual:@(IH_BUILD_VERSION)]) return NO;
+    if (![value isKindOfClass:NSDictionary.class] || ![value[@"packageVersion"] isEqual:@(IH_BUILD_VERSION)]) return nil;
     int (*processName)(int, void *, uint32_t) = dlsym(RTLD_DEFAULT, "proc_name");
     pid_t pid = [value[@"pid"] intValue]; char name[64] = {0};
-    return pid > 1 && kill(pid, 0) == 0 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, process);
+    return pid > 1 && kill(pid, 0) == 0 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, process)?value:nil;
 }
 static BOOL IHVerifyHooks(void) {
-    BOOL wifi = NO, usb = NO, misd = NO;
+    BOOL wifi = NO, usb = NO, misd = NO, rank = NO, autoJoin = NO;
     // 安装期短暂检查实际加载版本；运行期不增加常驻轮询。
     for (NSUInteger attempt = 0; attempt < 60; attempt++) {
-        wifi = IHHookLoaded(IHSourceHookPath, "wifid");
-        usb = IHHookLoaded(IHUSBSourceHookPath, "UserEventAgent");
-        misd = IHHookLoaded(IH16MisdState, "misd");
-        if (wifi && usb && misd) { puts("iOSHotspot: all three hook hosts loaded the installed version"); return YES; }
+        NSDictionary *source=IHHookState(IHSourceHookPath,"wifid");
+        wifi = source!=nil;
+        usb = IHHookState(IHUSBSourceHookPath,"UserEventAgent")!=nil;
+        misd = IHHookState(IHSharingHookStatePath,"misd")!=nil;
+        NSDictionary *rankState=IHHookState(IHWiFiRankStatePath,"wifid");
+        NSString *autoJoinPath=[IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-autojoin.json"];
+        NSDictionary *autoJoinState=IHHookState(autoJoinPath,"wifid");
+        rank=[rankState[@"pid"] isEqual:source[@"pid"]]&&[rankState[@"installed"] isEqual:@YES];
+        // 回调可能在首次扫描时才注册；安装验证Hook及保护状态就绪，调用计数留作运行验收。
+        autoJoin=[autoJoinState[@"pid"] isEqual:source[@"pid"]]&&[autoJoinState[@"installed"] isEqual:@YES]&&[autoJoinState[@"interactionReady"] isEqual:@YES];
+        if (wifi && usb && misd && rank && autoJoin) { puts("iOSHotspot: all three hook hosts and Wi-Fi hooks loaded the installed version"); return YES; }
         usleep(250000);
     }
-    fprintf(stderr, "iOSHotspot hook load check failed: wifid=%d UserEventAgent=%d misd=%d\n", wifi, usb, misd);
+    fprintf(stderr, "iOSHotspot hook load check failed: wifid=%d UserEventAgent=%d misd=%d wifiRank=%d wifiAutoJoin=%d\n", wifi, usb, misd, rank, autoJoin);
     return NO;
 }
+static BOOL IHVerifyMemoryHook(void) {
+    int token = -1;
+    if (notify_register_check(IHVPNMemoryEventName, &token) != NOTIFY_STATUS_OK) return NO;
+    BOOL ready = NO;
+    for (unsigned attempt = 0; attempt < 60; ++attempt) {
+        uint64_t state = 0; notify_get_state(token, &state);
+        pid_t pid = (pid_t)(state >> 32); char name[64] = {0};
+        int (*processName)(int, void *, uint32_t) = dlsym(RTLD_DEFAULT, "proc_name");
+        ready = IHVPNMemoryEventMatches(state) && pid > 1 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, "runningboardd");
+        if (ready) break;
+        usleep(250000);
+    }
+    notify_cancel(token);
+    if (ready) puts("iOSHotspot: event-driven VPN memory hook loaded the installed version");
+    else fprintf(stderr, "iOSHotspot: runningboard VPN memory hook is not ready\n");
+    return ready;
+}
 static BOOL IHVerifyService(void) {
-    double deadline = IHMonotonicTime() + 15;
+    // 安装重载系统服务后，首次原生初始化可能晚于模块加载；只等待同一后台，不重启或重装。
+    double deadline = IHMonotonicTime() + 45;
+    NSError *lastError=nil;
     do {
-        NSDictionary *status = IHRequest(@{@"command":@"status"}, NULL);
+        NSDictionary *status = IHRequest(@{@"command":@"status"}, &lastError);
         if ([status[@"ok"] boolValue] && [status[@"version"] isEqual:@(IH_BUILD_VERSION)]) {
             puts("iOSHotspot: installed daemon version responds through libroot IPC"); return YES;
         }
         usleep(250000);
     } while (IHMonotonicTime() < deadline);
-    fprintf(stderr, "iOSHotspot: installed daemon failed its IPC readiness check\n"); return NO;
+    fprintf(stderr, "iOSHotspot: installed daemon did not complete startup and recovery: %s\n",lastError.localizedDescription.UTF8String?:"network recovery still pending"); return NO;
+}
+static BOOL IHVerifyStoppedRadio(void) {
+    void *image=dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",RTLD_NOW);
+    CFPropertyListRef(*copy)(const void*,CFStringRef)=image?dlsym(image,"SCDynamicStoreCopyValue"):NULL;
+    id sharing=copy?CFBridgingRelease(copy(NULL,CFSTR("com.apple.MobileInternetSharing"))):nil;
+    if(![sharing isKindOfClass:NSDictionary.class]||!IHSharingHasNoClients(sharing)||!IHSharingIsStopped(sharing)){
+        fprintf(stderr,"iOSHotspot: shared interfaces are active or their stopped state is unconfirmed\n");return NO;
+    }
+    puts("iOSHotspot: stopped radio confirmed; preserved journal will be recovered by the installed daemon");return YES;
 }
 int main(int argc, char **argv) { @autoreleasepool {
     umask(0077); NSError *error = nil;
@@ -103,7 +141,9 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (IHPreparePaths(&error) && IHInstallLaunchDaemon(&error)) return 0;
         fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1;
     }
+    if (argc == 2 && !strcmp(argv[1], "verify-memory-hook")) return IHVerifyMemoryHook() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-hooks")) return IHVerifyHooks() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-service")) return IHVerifyService() ? 0 : 1;
+    if (argc == 2 && !strcmp(argv[1], "verify-stopped-radio")) return IHVerifyStoppedRadio() ? 0 : 1;
     return 2;
 } }

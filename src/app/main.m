@@ -66,6 +66,8 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
 @property(nonatomic) BOOL reconciling;
 @property(nonatomic, copy) dispatch_block_t pendingCommand;
 @property(nonatomic) BOOL compatibilityBusy;
+@property(nonatomic, strong) NSNumber *pendingCompatibility;
+@property(nonatomic, weak) UIViewController *pendingCompatibilityPresenter;
 @property(nonatomic) int notificationToken;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic, strong) dispatch_queue_t queue;
@@ -180,13 +182,28 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
             completed = YES; self.compatibilityBusy = NO;
             self.compatibility = actual ?: @{@"available": @NO, @"error": error.localizedDescription ?: @"无法读取兼容性设置。"};
             if (enabled && !actual) IHAlert(presenter, @"设置未完成", error.localizedDescription ?: @"无法更改系统兼容性设置。");
+            if (self.pendingCompatibility && !self.commandInFlight && !self.hotspotTarget) {
+                NSNumber *next = self.pendingCompatibility;
+                UIViewController *nextPresenter = self.pendingCompatibilityPresenter;
+                self.pendingCompatibility = nil;
+                self.pendingCompatibilityPresenter = nil;
+                [self queryCompatibility:next presenter:nextPresenter];
+                return;
+            }
+            self.pendingCompatibility = nil;
+            self.pendingCompatibilityPresenter = nil;
             [self publish];
         });
     });
 }
 - (void)refreshCompatibility { [self queryCompatibility:nil presenter:nil]; }
 - (void)setCompatibility:(BOOL)enabled presenter:(UIViewController *)presenter {
-    if (self.commandInFlight || self.hotspotTarget || self.compatibilityBusy) return;
+    if (self.commandInFlight || self.hotspotTarget) return;
+    if (self.compatibilityBusy) {
+        self.pendingCompatibility = @(enabled);
+        self.pendingCompatibilityPresenter = presenter;
+        return;
+    }
     [self queryCompatibility:@(enabled) presenter:presenter];
 }
 - (void)send:(NSDictionary *)request presenter:(UIViewController *)presenter completion:(void (^)(NSDictionary *))completion {
@@ -203,8 +220,10 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
     NSUInteger serial = ++self.operationSerial;
     self.hotspotDeadline = IHMonotonicTime() + IHHotspotTransitionTimeout;
     NSString *command = request[@"command"];
-    if ([@[@"start", @"stop", @"toggle"] containsObject:command]) {
-        self.hotspotTarget = [command isEqual:@"toggle"] ? @(![self.status[@"hotspotOn"] boolValue]) : @([command isEqual:@"start"]);
+    if ([command isEqual:@"start"] || [command isEqual:@"stop"]) {
+        self.hotspotTarget = @([command isEqual:@"start"]);
+    } else if ([command isEqual:@"toggle"] && [self.status[@"hotspotOn"] isKindOfClass:NSNumber.class]) {
+        self.hotspotTarget = @(![self.status[@"hotspotOn"] boolValue]);
     }
     [self publish];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, IHHotspotTransitionTimeout * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -225,6 +244,13 @@ static void IHAlert(UIViewController *presenter, NSString *title, NSString *mess
                 if (!message.length) message = error.localizedDescription ?: @"后台服务未能完成操作。";
                 IHAlert(presenter, @"操作未完成", message);
             } else {
+                if ([command isEqual:@"toggle"]) {
+                    if ([response[@"toggledTo"] isKindOfClass:NSNumber.class]) {
+                        self.hotspotTarget = @([response[@"toggledTo"] boolValue]);
+                    } else if ([response[@"hotspotOn"] isKindOfClass:NSNumber.class] && !self.hotspotTarget) {
+                        self.hotspotTarget = @([response[@"hotspotOn"] boolValue]);
+                    }
+                }
                 // 立即使用刚返回的真实状态，避免等下一次轮询才更新开关。
                 if (response[@"hotspotOn"] && response[@"config"]) { self.status = response; self.connected = YES; self.errorText = nil; }
                 [self settleHotspotTransition];
@@ -395,10 +421,10 @@ typedef NS_ENUM(NSInteger, IHPage) {
         add(@"当前状态", @[
             [self row:@"当前转发来源" value:IHSource(IHText(status[@"effectiveSource"] ?: source)) action:nil],
             [self row:@"上游接口" value:IHText(status[@"upstream"]).length ? IHText(status[@"upstream"]) : @"未建立" action:nil]
-        ], [source isEqual:@"auto"]?@"优先使用已连接 VPN，其次是已连接 Wi-Fi，最后是蜂窝。来源变化时会重建热点，客户端可能短暂断开；手动关闭后不会自行重开。":@"VPN 就绪后才启动共享。断开或主隧道改变后会关闭热点，避免回落到其他网络。");
+        ], [source isEqual:@"auto"]?@"优先使用已连接 VPN，其次是已连接 Wi-Fi，最后是蜂窝。来源变化时保留热点连接并切换出口；手动关闭后不会自行重开。":@"VPN 就绪后才启动共享。断开或主隧道改变时暂停转发并保留热点，VPN 重新就绪后恢复共享，不会回落到直连网络。");
         NSMutableDictionary *automatic = [[self toggleRow:@"自动开启 VPN" value:[config[@"autoVPN"] boolValue] action:@"autoVPN"] mutableCopy];
         automatic[@"disabled"] = @([source isEqual:@"auto"] || (![status[@"vpnAutoConnect"][@"supported"] boolValue] && ![config[@"autoVPN"] boolValue]));
-        add(@"VPN 设置", @[automatic, [self toggleRow:@"VPN IPv6 共享" value:[config[@"vpnIPv6"] boolValue] action:@"vpnIPv6"]], @"自动模式只跟随已有连接，不主动连接 VPN。“自动开启 VPN”用于固定 VPN 来源。IPv6 共享默认关闭，更改前请先关闭 VPN 热点。");
+        add(@"VPN 设置", @[automatic, [self toggleRow:@"VPN IPv6 共享" value:[config[@"vpnIPv6"] boolValue] action:@"vpnIPv6"]], @"自动模式只跟随已有连接，不主动连接 VPN。“自动开启 VPN”用于固定 VPN 来源。IPv6 共享默认关闭，可在热点运行时切换。");
     } else if (self.page == IHPageRules) {
         NSInteger idle = [config[@"idleMinutes"] integerValue];
         NSInteger battery = [config[@"lowBatteryPercent"] integerValue];

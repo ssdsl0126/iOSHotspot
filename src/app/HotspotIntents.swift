@@ -21,7 +21,7 @@ private enum HotspotActionClient {
     }
 
     static func execute(_ command: String) async throws -> Bool {
-        // 使用串行独立队列完成阻塞IPC，避免阻塞系统界面；toggle只解析一次目标。
+        // 使用串行独立队列完成阻塞IPC，避免阻塞系统界面；toggle交由守护进程单次原子切换。
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -29,9 +29,20 @@ private enum HotspotActionClient {
                     guard (before["enabled"] as? NSNumber)?.boolValue == true else {
                         throw ActionError(message: "请先在 iOSHotspot 中启用服务。")
                     }
-                    let current = (before["hotspotOn"] as? NSNumber)?.boolValue ?? false
-                    let desired = command == "toggle" ? !current : command == "start"
-                    if desired != current { _ = try request(desired ? "start" : "stop") }
+                    let desired: Bool
+                    if command == "toggle" {
+                        let toggled = try request("toggle")
+                        if let target = (toggled["toggledTo"] as? NSNumber)?.boolValue {
+                            desired = target
+                        } else {
+                            let current = (before["hotspotOn"] as? NSNumber)?.boolValue ?? false
+                            desired = !current
+                        }
+                    } else {
+                        let current = (before["hotspotOn"] as? NSNumber)?.boolValue ?? false
+                        desired = command == "start"
+                        if desired != current { _ = try request(desired ? "start" : "stop") }
+                    }
                     let deadline = Date().addingTimeInterval(5)
                     while true {
                         let state = try request("status")

@@ -11,7 +11,15 @@ for domain in system user/foreground user/501 gui/501; do
    printf '%s\n' 'iOSHotspot：旧服务仍在运行但程序不可执行，未强制中断网络恢复。' >&2
    exit 1
   fi
-  "$daemon" disable >/dev/null
+  if ! "$daemon" disable >/dev/null; then
+   # 新助手随控制归档提供，解包前也能校验旧版误判的停机状态；不修改系统发布的信息。
+   preflight="$(dirname "$0")/ioshotspot-preflight"
+   if [ ! -x "$preflight" ] || ! "$preflight" verify-stopped-radio; then
+    printf '%s\n' 'iOSHotspot：旧服务尚未完成关闭，保留恢复日志并停止升级。' >&2
+    exit 1
+   fi
+   printf '%s\n' 'iOSHotspot：无线接口已停止，保留旧恢复日志，由新版后台完成回滚。'
+  fi
   launchctl bootout "$domain/$package"
  fi
 done

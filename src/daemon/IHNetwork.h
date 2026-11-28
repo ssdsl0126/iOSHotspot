@@ -7,6 +7,7 @@
 - (instancetype)initForHotspotControl;
 - (void)refresh;
 - (BOOL)setHotspot:(BOOL)on error:(NSError **)error;
+- (BOOL)stopHotspotUntil:(double)deadline error:(NSError **)error;
 - (NSDictionary *)captureBaseline;
 - (BOOL)restoreBaseline:(NSDictionary *)baseline error:(NSError **)error;
 - (NSDictionary *)interfaceCounters;

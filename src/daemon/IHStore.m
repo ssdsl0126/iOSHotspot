@@ -41,6 +41,14 @@ static uint64_t IHSaturatedAdd(uint64_t left, uint64_t right) {
 @end
 
 @implementation IHStore
+@synthesize config = _config, lastError = _lastError, readOnly = _readOnly;
+
+- (NSDictionary *)config { @synchronized(self) { return _config; } }
+- (void)setConfig:(NSDictionary *)config { @synchronized(self) { _config = [config copy]; } }
+- (NSError *)lastError { @synchronized(self) { return _lastError; } }
+- (void)setLastError:(NSError *)lastError { @synchronized(self) { _lastError = lastError; } }
+- (BOOL)readOnly { @synchronized(self) { return _readOnly; } }
+- (void)setReadOnly:(BOOL)readOnly { @synchronized(self) { _readOnly = readOnly; } }
 
 + (NSDictionary *)defaultConfig {
     return @{ @"enabled":@NO, @"source":@"cellular", @"idleMinutes":@0,

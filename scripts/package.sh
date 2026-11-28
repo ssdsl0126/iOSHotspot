@@ -16,15 +16,15 @@ mkdir -p "$STAGE/var/jb/"{usr/libexec,Applications,Library/LaunchDaemons,Library
 cp -R "$PRODUCTS/iOSHotspot.app" "$STAGE/var/jb/Applications/"
 cp -R "$PRODUCTS/iOSHotspotCC.bundle" "$STAGE/var/jb/Library/ControlCenter/Bundles/"
 cp -R "$PRODUCTS/iOSHotspotPrefs.bundle" "$STAGE/var/jb/Library/PreferenceBundles/"
-for helper in ioshotspotd ioshotspot-vpn16 ioshotspot-vpn-connect ioshotspot-paths; do
+for helper in ioshotspotd ioshotspot-vpn-connect ioshotspot-paths; do
  cp "$PRODUCTS/$helper" "$STAGE/var/jb/usr/libexec/$helper"
 done
-for library in iOSHotspotSource iOSHotspotNamed16Misd iOSHotspotNamed16Provider; do
+for library in iOSHotspotSource iOSHotspotSharing iOSHotspotVPNMemory; do
  cp "$PRODUCTS/$library.dylib" "$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/"
  case $library in
   iOSHotspotSource) filter=SourceHook ;;
-  iOSHotspotNamed16Misd) filter=Named16Misd ;;
-  iOSHotspotNamed16Provider) filter=Named16Provider ;;
+  iOSHotspotSharing) filter=SharingHooks ;;
+  iOSHotspotVPNMemory) filter=MemoryHooks ;;
  esac
  cp "src/tweak/$filter.plist" "$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/$library.plist"
  "$SIGNER" -S "$STAGE/var/jb/Library/MobileSubstrate/DynamicLibraries/$library.dylib"
@@ -42,13 +42,16 @@ stage=pathlib.Path(sys.argv[1]);source=pathlib.Path('third_party/qrcodegen/c/qrc
 (stage/'var/jb/Applications/iOSHotspot.app/Acknowledgements.txt').write_text(source[:source.index('*/')+2]+'\n\n'+pathlib.Path('third_party/libroot/LICENSE.md').read_text())
 LICENSE
 "$SIGNER" -Spackaging/app-entitlements.plist "$STAGE/var/jb/Applications/iOSHotspot.app/iOSHotspot"
-for helper in ioshotspotd ioshotspot-vpn16 ioshotspot-paths; do
+for helper in ioshotspotd ioshotspot-paths; do
  "$SIGNER" -Spackaging/daemon-entitlements.plist "$STAGE/var/jb/usr/libexec/$helper"
 done
 "$SIGNER" -Spackaging/vpn-connect-entitlements.plist "$STAGE/var/jb/usr/libexec/ioshotspot-vpn-connect"
 mkdir -p "$STAGE/DEBIAN"
-cp packaging/{control,preinst,postinst,prerm} "$STAGE/DEBIAN/"
-chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm}
+cp packaging/{control,preinst,postinst,prerm,postrm} "$STAGE/DEBIAN/"
+# 控制归档在preinst前由dpkg解开；复用已签名路径助手，兼容仍含旧停机判定的已安装版本。
+cp "$STAGE/var/jb/usr/libexec/ioshotspot-paths" "$STAGE/DEBIAN/ioshotspot-preflight"
+chmod 755 "$STAGE/DEBIAN/ioshotspot-preflight"
+chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm,postrm}
 PACKAGE="$OUTPUT/com.newbie.ioshotspot_${VERSION}_iphoneos-arm64.deb"
 dpkg-deb --root-owner-group -b "$STAGE" "$PACKAGE"
 shasum -a 256 "$PACKAGE"

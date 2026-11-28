@@ -8,8 +8,10 @@ enum {
     IHVPNStopTimeout = 12,
     IHMutationRequestTimeout = 18,
     IHHotspotTransitionTimeout = 25,
-    IHStatusRequestTimeout = 4
+    // 状态请求可能排在原生关闭之后，须覆盖关闭期限及真实状态读回的余量。
+    IHStatusRequestTimeout = IHRadioStopTimeout + 2
 };
+_Static_assert(IHMutationRequestTimeout+IHStatusRequestTimeout<IHHotspotTransitionTimeout,"IPC deadlines must fit within the UI transition deadline");
 static inline double IHMonotonicTime(void) {
     struct timespec value;
     clock_gettime(CLOCK_MONOTONIC, &value);
