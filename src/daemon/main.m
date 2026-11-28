@@ -14,6 +14,7 @@
 #import "../common/IHLiveSharing.h"
 #import "../common/IHWiFiResume.h"
 #import "../common/IHIPv6Handoff.h"
+#import "../common/IHHookReadiness.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -76,6 +77,8 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
 - (NSDictionary*)startSharing;
 - (NSDictionary*)beginAutomaticVPNStart;
 - (NSDictionary*)sharingCapabilities;
+- (NSDictionary*)startupHookReadiness;
+- (NSDictionary*)startupHookFailure:(NSString*)command;
 - (void)reconcileSharing;
 - (BOOL)usesLiveSharing;
 - (void)reconcileLiveSharing;
@@ -281,6 +284,12 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  return result;
 }
 - (NSDictionary*)failure:(NSString*)message {return @{@"ok":@NO,@"error":message?:@"未知错误"};}
+- (NSDictionary*)startupHookReadiness {return IHStartupHookReadiness(IHVPNMemorySnapshot());}
+- (NSDictionary*)startupHookFailure:(NSString*)command {
+ NSDictionary *readiness=[self startupHookReadiness];IHLogStartupHookReadiness(readiness,command);
+ if([readiness[@"ready"] boolValue])return nil;
+ return @{@"ok":@NO,@"error":readiness[@"error"],@"hookReadiness":readiness};
+}
 - (NSDictionary*)sourceHookState {return IHNativeReadJSON(IHSourceHookPath);}
 - (NSDictionary*)beginAutomaticVPNStart {
  if(_vpnConnector.busy)return [self status];
@@ -302,7 +311,7 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
 - (NSDictionary*)request:(NSDictionary*)request {
  NSString *command=request[@"command"];NSError *error=nil;
  if([command isEqual:@"status"])return [self status];
- if([command isEqual:@"report"]){NSMutableDictionary *report=[[self status] mutableCopy];[report removeObjectsForKeys:@[@"password",@"ssid",@"clients",@"history"]];report[@"events"]=[_store eventsAt:NSDate.date];NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];return data?@{@"ok":@YES,@"report":[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]}:[self failure:error.localizedDescription];}
+ if([command isEqual:@"report"]){NSMutableDictionary *report=[[self status] mutableCopy];[report removeObjectsForKeys:@[@"password",@"ssid",@"clients",@"history"]];report[@"startupHooks"]=[self startupHookReadiness];report[@"events"]=[_store eventsAt:NSDate.date];NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];return data?@{@"ok":@YES,@"report":[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding]}:[self failure:error.localizedDescription];}
  if([command isEqual:@"configure"]){if(![request[@"config"] isKindOfClass:NSDictionary.class])return [self failure:@"配置格式错误。"];
   if(request[@"config"][@"source"]&&!IHSupportedSource(request[@"config"][@"source"]))return [self failure:unsupportedSourceMessage];
   if(request[@"config"][@"enabled"])return [self failure:@"请使用启用或停用命令，以执行完整的网络回滚。"];
@@ -327,6 +336,7 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
   [_clients clearHistory];[_seenClientPackets removeAllObjects];[_store clear];[self scheduleExpiry];_sessionRx=0;_sessionTx=0;_previousCounters=nil;
   if(_store.lastError)return [self failure:_store.lastError.localizedDescription];return [self status];}
  if([command isEqual:@"enable"]){if(!IHSupportedSource(_store.config[@"source"]))return [self failure:unsupportedSourceMessage];
+  NSDictionary *hookFailure=[self startupHookFailure:command];if(hookFailure)return hookFailure;
   if([_store.config[@"source"] isEqual:@"vpn"]){
    if(![[self sharingCapabilities][@"liveSwitchReady"] boolValue])return [self failure:@"保持热点的VPN共享模块尚未就绪。"];
    if(![self currentKernelVPNBinding].count&&(![_store.config[@"autoVPN"] boolValue]||!_vpnConnector.supported))return [self failure:@"VPN未就绪且自动连接不可用，未启用共享。"];
@@ -341,6 +351,8 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  BOOL toggled=[command isEqual:@"toggle"];
  if(toggled){[_network refresh];command=[[self networkSnapshot][@"hotspotOn"] boolValue]?@"stop":@"start";}
  if([command isEqual:@"start"]){
+  if(![_store.config[@"enabled"] boolValue])return [self failure:@"请先启用 iOSHotspot。"];
+  NSDictionary *hookFailure=[self startupHookFailure:toggled?@"toggle/start":command];if(hookFailure)return hookFailure;
   NSDictionary *reply;
   if([self usesLiveSharing]){
    if(![_store.config[@"enabled"] boolValue])return [self failure:@"请先启用 iOSHotspot。"];

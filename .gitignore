@@ -14,9 +14,15 @@
 /scripts/*
 !/scripts/build.sh
 !/scripts/package.sh
+!/scripts/remove-ioshotspot-rootless.sh
 !/tests/
 /tests/*
 !/tests/vpn_memory_policy_tests.c
+!/tests/control_center_tests.m
+!/tests/hotspot_protocol_tests.m
+!/tests/startup_hook_tests.m
+!/tests/install_script_tests.py
+!/tests/uninstall_script_tests.py
 /third_party/*
 !/third_party/libroot
 !/third_party/qrcodegen

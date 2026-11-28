@@ -22,6 +22,12 @@ Available functions depend on the device's runtime interfaces and the status sho
 2. Open and install it with a package manager such as Sileo or Zebra, and resolve dependencies when prompted. The package depends on `network-cmds` and `uikittools`; the RootHide build also depends on `roothide`. Build the adapted RootHide package from source using the instructions below.
 3. After installation, open **iOSHotspot** from the Home Screen.
 
+The installation script does not run `sbreload` or terminate SpringBoard. If a respring is needed, follow your package manager’s prompt or perform it manually.
+
+Installation attempts to reload module hosts and continues with a warning if a reload fails. Enabling management or starting the hotspot checks every required hook and reports all failed modules, services, and reasons. Complete results are written to the daemon log and included in diagnostic reports. Allow tweak injection into the listed services, remove any injection blocks, then restart userspace and try again.
+
+If the daemon has been submitted for startup but is not yet responding, installation also continues with a warning. Network and session recovery records are preserved, and cleanup that requires daemon communication is deferred, so this readiness timeout does not leave the package half-configured. Failure to submit the daemon for startup, or an actual rollback failure after it is ready, still reports an installation error.
+
 An iOSHotspot preference pane is also available in the Settings app. Its location may vary with your jailbreak and any tweak that groups preference panes.
 
 ## Start your first hotspot
@@ -75,12 +81,16 @@ In Apple's Shortcuts app, add a **URL** action followed by **Open URLs**, and us
 
 You can also touch and hold the Home Screen app icon to start, stop or toggle the hotspot. With compatible CCSupport installed, add the iOSHotspot button through the system's Control Center editing interface.
 
+Tap the Control Center button to start or stop the hotspot. Touch and hold it to open the native system menu for Auto, Cellular, Wi-Fi or VPN, with a checkmark beside the current mode. Turn off the hotspot before changing modes; changes are rejected while it is on.
+
 ## Troubleshooting
 
 - **Backend unavailable or installation failed**: confirm that the jailbreak is active and dependencies are installed. Save the installation log, then reconfigure or reinstall the package with your package manager. Include the exact error if the problem persists.
 - **Hotspot is on but clients cannot access the internet**: check the actual upstream and interface shown in the app. Confirm that the phone itself can use that connection, then reconnect the client.
 - **A client has no IPv6 address**: confirm that the upstream has working IPv6, then allow time for prefix and router advertisements. For a VPN source, also enable VPN IPv6 Sharing. That option cannot create public IPv6 connectivity on an upstream that does not support it.
 - **Control Center button is missing**: check that CCSupport supports your iOS version and is loaded, then look for iOSHotspot while editing Control Center.
+
+If an older installation error prevents normal removal, download `remove-ioshotspot-rootless.sh` from the release assets and open and execute it in Filza with root privileges. It removes this package, falls back to forced removal if needed, and processes pending dpkg configuration. It is for rootless environments only. Close package managers first, then follow its instructions to restart userspace manually and install the latest version.
 
 To report a problem, select **复制诊断报告** (Copy Diagnostic Report) in the app's About page or Settings preference pane, then open an [issue](https://github.com/ssdsl0126/iOSHotspot/issues). Include your iOS version, jailbreak environment, sharing source and reproduction steps. Review the network information in the report before sharing it.
 
@@ -101,8 +111,8 @@ make roothide
 # Equivalent: make build IH_PACKAGE_SCHEME=roothide
 ```
 
-The RootHide package is written to `build/release/com.newbie.ioshotspot_0.2.97+roothide1_iphoneos-arm64e.deb`. This entry point uses `packaging/roothide.xcconfig` and the official [RootHide devkit API files](third_party/roothide-devkit/README.md) included with the source. Theos and RootHide Patcher are not required. The optional Control Center entry still requires CCSupport compatible with your iOS version.
+The RootHide package is written to `build/release/com.newbie.ioshotspot_0.3.1+roothide1_iphoneos-arm64e.deb`. This entry point uses `packaging/roothide.xcconfig` and the official [RootHide devkit API files](third_party/roothide-devkit/README.md) included with the source. Theos and RootHide Patcher are not required. The optional Control Center entry still requires CCSupport compatible with your iOS version.
 
 Alternatively, open `iOSHotspot.xcodeproj`, select the **iOSHotspot** scheme and an iOS device destination, and build; the default Xcode build remains rootless. All `.deb` files are written to `build/release/`. Dependencies reference their original repositories as submodules: [libroot](https://github.com/opa334/libroot) and [QR Code generator](https://github.com/nayuki/QR-Code-generator).
 
-This RootHide branch update synchronizes source and has only been checked statically; no new RootHide package was compiled or published. Installation, actual module injection, and cellular, Wi-Fi and VPN sharing behavior still require validation.
+The RootHide branch now includes main 0.3.1: the native Control Center menu with four modes, nonfatal daemon communication timeouts, and recovery-record preservation. The RootHide build and local script regression checks passed. This update pushes source only; it does not publish a RootHide package. The SE2 installation recorded on main used the rootless package. RootHide device installation, module injection, and sharing behavior still require validation.

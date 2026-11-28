@@ -22,6 +22,12 @@
 2. 使用 Sileo、Zebra 等包管理器打开并安装，按提示处理依赖。软件包依赖 `network-cmds` 和 `uikittools`；RootHide 构建还依赖 `roothide`。RootHide 适配包可按下方说明从源码构建。
 3. 安装完成后，从主屏幕打开 **iOSHotspot**。
 
+安装脚本不自行执行 `sbreload` 或结束 SpringBoard；如需刷新桌面，请按包管理器提示或手动执行。
+
+安装时仅尝试重载模块宿主，重载失败会提示警告并继续。启用插件或开启热点时会逐项校验全部必需 Hook；失败提示会列出具体模块、服务和原因，完整结果写入后台日志并包含在诊断报告中。请开启对应服务的插件注入，不要屏蔽，然后重启用户空间后重试。
+
+后台已提交启动但通信暂未就绪时，同样仅提示警告，保留网络与旧会话恢复记录，并跳过依赖通信的安装收尾，不会因此将软件包留在半配置状态。后台启动提交失败，或后台已就绪后的实际网络回滚失败，仍会报告安装错误。
+
 系统设置中也有 iOSHotspot 的插件设置入口；具体分组位置可能随设置分组插件和越狱环境变化。
 
 ## 第一次开启热点
@@ -73,12 +79,16 @@ VPN 进程内存扩容默认开启，与热点开关独立。按设备物理内�
 
 也可以长按主屏幕 App 图标，选择开启、关闭或切换热点。安装 CCSupport 后，可在系统提供的控制中心编辑界面中添加 iOSHotspot 按钮。
 
+轻点控制中心按钮启停热点，长按打开系统原生模式菜单，可选择自动、蜂窝数据、Wi-Fi 或 VPN。当前模式显示勾选；热点开启时拒绝切换模式，请先关闭热点。
+
 ## 常见问题
 
 - **后台服务不可用或安装失败**：确认越狱环境有效、依赖已安装，保存安装日志，并通过包管理器重新配置或重新安装。仍有问题时，请提供具体错误。
 - **热点已开启但无法联网**：检查 App 的实际共享来源和上游接口，确认手机本身能通过该网络联网，再尝试让客户端重新连接。
 - **客户端没有 IPv6**：先确认上游网络有可用 IPv6，等待前缀和路由通告完成后再检查。VPN 来源还需要开启“VPN IPv6 共享”；开启该选项不能为不支持 IPv6 的上游生成公网 IPv6。
 - **控制中心找不到按钮**：确认 CCSupport 兼容当前系统并已加载，再进入控制中心的编辑界面查找 iOSHotspot。
+
+如果旧版安装报错导致无法正常卸载，可从 Release 附件下载 `remove-ioshotspot-rootless.sh`，用具有 root 权限的 Filza 打开并执行。脚本会卸载本插件、在必要时进入强制卸载，再处理 dpkg 待配置任务；仅适用于 rootless 环境。执行前退出包管理器，完成后按提示手动重启用户空间，再安装最新版本。
 
 需要反馈问题时，可在 App 的“关于”页或插件设置中选择 **复制诊断报告**，通过 [Issues](https://github.com/ssdsl0126/iOSHotspot/issues) 提交，并说明系统版本、越狱环境、共享来源和复现步骤。分享前请检查报告中的网络信息。
 
@@ -99,8 +109,8 @@ make roothide
 # 等效入口：make build IH_PACKAGE_SCHEME=roothide
 ```
 
-生成的 RootHide 包为 `build/release/com.newbie.ioshotspot_0.2.97+roothide1_iphoneos-arm64e.deb`。该入口使用 `packaging/roothide.xcconfig` 和随源码提供的官方 [RootHide devkit API 文件](third_party/roothide-devkit/README.md)，无需安装 Theos 或使用 RootHide Patcher。控制中心入口仍需另外安装兼容当前系统的 CCSupport。
+生成的 RootHide 包为 `build/release/com.newbie.ioshotspot_0.3.1+roothide1_iphoneos-arm64e.deb`。该入口使用 `packaging/roothide.xcconfig` 和随源码提供的官方 [RootHide devkit API 文件](third_party/roothide-devkit/README.md)，无需安装 Theos 或使用 RootHide Patcher。控制中心入口仍需另外安装兼容当前系统的 CCSupport。
 
 也可打开 `iOSHotspot.xcodeproj`，选择 **iOSHotspot** scheme 和 iOS 真机目标进行构建；Xcode 默认构建 rootless 版本。所有 `.deb` 均输出到 `build/release/`。依赖通过子模块引用原仓库：[libroot](https://github.com/opa334/libroot)、[QR Code generator](https://github.com/nayuki/QR-Code-generator)。
 
-本次 RootHide 分支更新仅同步源码并完成静态检查，未重新编译或发布 RootHide 安装包；设备安装、模块实际注入，以及蜂窝、Wi-Fi 和 VPN 共享行为仍需验证。
+RootHide 分支已同步主分支 0.3.1，包含控制中心原生长按四模式菜单、后台通信超时仅警告及恢复记录保护。已完成 RootHide 构建和本地脚本回归检查，本次仅推送源码，未发布 RootHide 安装包。主分支记录的 SE2 安装验证使用 rootless 包；RootHide 真机安装、模块注入及共享功能仍待验证。
