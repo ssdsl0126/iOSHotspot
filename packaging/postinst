@@ -84,20 +84,24 @@ for label in com.apple.MobileInternetSharing com.apple.wifid com.apple.UserEvent
   printf 'iOSHotspot：警告：%s 重载失败，继续安装。请开启该服务的插件注入，不要屏蔽，并重启用户空间后再试。\n' "$label" >&2
  fi
 done
-# 后台用于提供状态和接收操作；安装完成后仍停用热点管理，不主动开启热点。
+# 后台用于提供状态和接收操作；安装不主动启用插件或开启热点。
 stage='启动项目后台'
 launchctl bootstrap system "$plist"
 stage='核对后台通信'
-"$helper" verify-service
-stage='完成旧会话回滚'
-# 旧版可能已关闭无线，但被迟到的接口发布阻塞；新版沿用原恢复日志完成停用。
-daemon=$(bootstrap_path /usr/libexec/ioshotspotd)
-"$daemon" disable >/dev/null
-test ! -e "$(bootstrap_path /var/lib/com.newbie.ioshotspot/network-journal.json)"
-stage='清理已停用的旧 VPN 会话记录'
-for file in vpn-native-session.json vpn-native-state.json vpn-native-journal.json; do
- rm -f "$(bootstrap_path "/var/lib/com.newbie.ioshotspot/$file")"
-done
+if "$helper" verify-service; then
+ stage='完成旧会话回滚'
+ # 旧版可能已关闭无线，但被迟到的接口发布阻塞；新版沿用原恢复日志完成停用。
+ daemon=$(bootstrap_path /usr/libexec/ioshotspotd)
+ "$daemon" disable >/dev/null
+ test ! -e "$(bootstrap_path /var/lib/com.newbie.ioshotspot/network-journal.json)"
+ stage='清理已停用的旧 VPN 会话记录'
+ for file in vpn-native-session.json vpn-native-state.json vpn-native-journal.json; do
+  rm -f "$(bootstrap_path "/var/lib/com.newbie.ioshotspot/$file")"
+ done
+else
+ # 后台尚未就绪时不能继续发出 disable，也不能删除仍可能用于恢复的会话记录。
+ printf '%s\n' 'iOSHotspot：警告：后台通信暂未就绪，继续安装。已保留旧会话恢复记录，请稍后打开 App 检查；若仍不可用，请重启用户空间后重试。' >&2
+fi
 killall -TERM iOSHotspot 2>/dev/null || true
 # 设置在部分系统上会保留旧进程并忽略普通退出信号，必须重新启动才能加载本次的具名入口Hook。
 # 这里只结束设置应用，不重载Wi-Fi或热点服务。
