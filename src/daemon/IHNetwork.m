@@ -2,6 +2,7 @@
 #import "../common/IHTimeouts.h"
 #import "../common/IHSharingState.h"
 #import "../common/IHKernelVPN.h"
+#import "../common/IHKernelRoute.h"
 #import <SystemConfiguration/SystemConfiguration.h>
 #include <dlfcn.h>
 #include <dispatch/dispatch.h>
@@ -37,6 +38,39 @@ static CFArrayRef (*wifiDevices)(CFTypeRef);
 static CFTypeRef (*wifiCurrentNetwork)(CFTypeRef);
 static CFStringRef (*wifiInterfaceName)(CFTypeRef);
 
+static void IHLoadNetworkSymbols(void) {
+ static dispatch_once_t once;
+ dispatch_once(&once,^{
+  void *sc=dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",RTLD_NOW);
+  if(!copyValue)copyValue=dlsym(sc,"SCDynamicStoreCopyValue");
+  if(!copyName)copyName=dlsym(sc,"SCDynamicStoreCopyComputerName");
+  if(!createStore)createStore=dlsym(sc,"SCDynamicStoreCreate");
+  if(!setKeys)setKeys=dlsym(sc,"SCDynamicStoreSetNotificationKeys");
+  if(!setQueue)setQueue=dlsym(sc,"SCDynamicStoreSetDispatchQueue");
+  if(!copyMultiple)copyMultiple=dlsym(sc,"SCDynamicStoreCopyMultiple");
+  void *gestalt=dlopen("/usr/lib/libMobileGestalt.dylib",RTLD_LAZY);
+  if(!copyDeviceAnswer)copyDeviceAnswer=gestalt?dlsym(gestalt,"MGCopyAnswer"):NULL;
+  void *net=dlopen("/System/Library/PrivateFrameworks/Netrb.framework/Netrb",RTLD_NOW);
+  if(!netCreate)netCreate=dlsym(net,"_NETRBClientCreate");
+  if(!netDestroy)netDestroy=dlsym(net,"_NETRBClientDestroy");
+  if(!netSet)netSet=dlsym(net,"_NETRBClientSetGlobalServiceState");
+  if(!netGet)netGet=dlsym(net,"_NETRBClientGetGlobalServiceState");
+  void *wifi=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW);
+  if(!wifiCreate)wifiCreate=dlsym(wifi,"WiFiManagerClientCreate");
+  if(!wifiState)wifiState=dlsym(wifi,"WiFiManagerClientGetMISState");
+  if(!wifiDiscovery)wifiDiscovery=dlsym(wifi,"WiFiManagerClientGetMISDiscoveryState");
+  if(!wifiSet)wifiSet=dlsym(wifi,"WiFiManagerClientSetMISState");
+  if(!wifiSetDiscovery)wifiSetDiscovery=dlsym(wifi,"WiFiManagerClientSetMISDiscoveryState");
+  if(!wifiPassword)wifiPassword=dlsym(wifi,"WiFiManagerClientCopyMisPassword");
+  if(!wifiSchedule)wifiSchedule=dlsym(wifi,"WiFiManagerClientScheduleWithRunLoop");
+  if(!wifiUnschedule)wifiUnschedule=dlsym(wifi,"WiFiManagerClientUnscheduleFromRunLoop");
+  if(!wifiSetDiscoveryExt)wifiSetDiscoveryExt=dlsym(wifi,"WiFiManagerClientSetMISDiscoveryStateExt");
+  if(!wifiDevices)wifiDevices=dlsym(wifi,"WiFiManagerClientCopyDevices");
+  if(!wifiCurrentNetwork)wifiCurrentNetwork=dlsym(wifi,"WiFiDeviceClientCopyCurrentNetwork");
+  if(!wifiInterfaceName)wifiInterfaceName=dlsym(wifi,"WiFiDeviceClientGetInterfaceName");
+ });
+}
+
 static NSArray *IHConnectedVPNServices(NSDictionary *values) {
  NSMutableSet *services=[NSMutableSet new];
  for(NSString *key in values){
@@ -46,13 +80,65 @@ static NSArray *IHConnectedVPNServices(NSDictionary *values) {
  }return [services.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 
-static BOOL IHWiFiAddressReady(void) {
+static BOOL IHInterfaceAddressReady(NSString *name) {
+ if(![name isKindOfClass:NSString.class]||!name.length)return NO;
  struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;BOOL ready=NO;
  for(struct ifaddrs *p=head;p;p=p->ifa_next){
-  if(!p->ifa_addr||strcmp(p->ifa_name,"en0")||(p->ifa_flags&(IFF_UP|IFF_RUNNING))!=(IFF_UP|IFF_RUNNING))continue;
+  if(!p->ifa_addr||strcmp(p->ifa_name,name.UTF8String)||(p->ifa_flags&(IFF_UP|IFF_RUNNING))!=(IFF_UP|IFF_RUNNING))continue;
   if(p->ifa_addr->sa_family==AF_INET){uint32_t a=ntohl(((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr);if(a&&(a>>16)!=0xa9fe&&(a>>24)!=127&&(a>>24)<224)ready=YES;}
   if(p->ifa_addr->sa_family==AF_INET6){struct in6_addr *a=&((struct sockaddr_in6*)p->ifa_addr)->sin6_addr;if(!IN6_IS_ADDR_UNSPECIFIED(a)&&!IN6_IS_ADDR_LINKLOCAL(a)&&!IN6_IS_ADDR_LOOPBACK(a)&&!IN6_IS_ADDR_MULTICAST(a))ready=YES;}
  }freeifaddrs(head);return ready;
+}
+static BOOL IHWiFiAddressReady(void){return IHInterfaceAddressReady(@"en0");}
+static BOOL IHWiFiConnectionReady(BOOL addressReady,id associated,id linkActive){
+ // 实时链路状态优先于异步缓存；掉线立即生效，重连不再等待下一次两秒读数。
+ if(!addressReady)return NO;
+ return [linkActive isKindOfClass:NSNumber.class]?[linkActive boolValue]:[associated boolValue];
+}
+static BOOL IHCellularInterfaceReady(NSString *name){
+ if(![name isKindOfClass:NSString.class]||![name hasPrefix:@"pdp_ip"]||name.length<=6)return NO;
+ if([[name substringFromIndex:6] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound)return NO;
+ return IHInterfaceAddressReady(name);
+}
+static BOOL IHCellularDefaultRouteReady(NSData *data,NSSet *indices){
+ // VPN会覆盖全局主接口；仍须按真实蜂窝地址和内核默认路由识别其底层，不能只看utun。
+ const unsigned char *bytes=data.bytes;NSUInteger position=0;
+ while(data.length-position>=sizeof(IHRouteMessage)){
+  IHRouteMessage message;memcpy(&message,bytes+position,sizeof(message));
+  if(message.length<sizeof(message)||message.length>data.length-position)return NO;
+  const unsigned char *cursor=bytes+position+sizeof(message),*end=bytes+position+message.length;
+  const struct sockaddr *destination=NULL,*mask=NULL;BOOL valid=YES;
+  for(unsigned bit=0;bit<8;bit++)if(message.addresses&(1<<bit)){
+   if(end-cursor<2){valid=NO;break;}
+   const struct sockaddr *address=(const struct sockaddr*)cursor;size_t size=address->sa_len?((address->sa_len+3)&~3u):4;
+   if(size>(size_t)(end-cursor)){valid=NO;break;}
+   if(bit==0)destination=address;if(bit==2)mask=address;cursor+=size;
+  }
+  if(valid&&message.version==5&&(message.flags&1)&&!(message.flags&0x100c)&&[indices containsObject:@(message.index)]&&destination){
+   NSUInteger offset=destination->sa_family==AF_INET?offsetof(struct sockaddr_in,sin_addr):offsetof(struct sockaddr_in6,sin6_addr);
+   NSUInteger size=destination->sa_family==AF_INET?4:16;
+   BOOL zero=(destination->sa_family==AF_INET||destination->sa_family==AF_INET6)&&destination->sa_len>=offset+size;
+   if(zero){for(NSUInteger i=offset;i<offset+size;i++)if(((const unsigned char*)destination)[i]){zero=NO;break;}}
+   if(zero&&mask)for(NSUInteger i=2;i<mask->sa_len;i++)if(((const unsigned char*)mask)[i]){zero=NO;break;}
+   if(zero)return YES;
+  }
+  position+=message.length;
+ }
+ return NO;
+}
+static BOOL IHCellularTransportReady(NSDictionary *ipv4,NSDictionary *ipv6){
+ if(IHCellularInterfaceReady(ipv4[@"PrimaryInterface"])||IHCellularInterfaceReady(ipv6[@"PrimaryInterface"]))return YES;
+ struct ifaddrs *head=NULL;if(getifaddrs(&head))return NO;NSMutableSet *indices=[NSMutableSet new];
+ for(struct ifaddrs *p=head;p;p=p->ifa_next){
+  if(!p->ifa_name)continue;NSString *name=@(p->ifa_name);
+  if(IHCellularInterfaceReady(name)){unsigned index=if_nametoindex(p->ifa_name);if(index)[indices addObject:@(index)];}
+ }
+ freeifaddrs(head);if(!indices.count)return NO;
+ int mib[]={CTL_NET,PF_ROUTE,0,AF_UNSPEC,1,0};size_t length=0;
+ if(sysctl(mib,6,NULL,&length,NULL,0)||!length||length>4*1024*1024)return NO;
+ NSMutableData *routes=[NSMutableData dataWithLength:length];
+ if(sysctl(mib,6,routes.mutableBytes,&length,NULL,0))return NO;routes.length=length;
+ return IHCellularDefaultRouteReady(routes,indices);
 }
 
 // 可选的无线读数使用独立manager和运行循环；接口即使不返回，也不会堵住热点控制。
@@ -60,9 +146,12 @@ static BOOL IHWiFiAddressReady(void) {
 + (instancetype)shared;
 + (instancetype)connectionShared;
 - (void)read:(void (^)(NSDictionary *))completion;
+- (NSDictionary *)readSynchronouslyWithTimeout:(NSTimeInterval)timeout;
 @end
 @implementation IHWiFiReadback {
  NSThread *_thread;CFTypeRef _manager;BOOL _busy,_connectionOnly;
+ void (^_pendingCompletion)(NSDictionary *);
+ dispatch_semaphore_t _ready;
 }
 + (instancetype)shared {
  static IHWiFiReadback *reader;static dispatch_once_t once;
@@ -74,20 +163,23 @@ static BOOL IHWiFiAddressReady(void) {
 }
 - (instancetype)init {return [self initWithConnectionOnly:NO];}
 - (instancetype)initWithConnectionOnly:(BOOL)connectionOnly {
- if((self=[super init])){_connectionOnly=connectionOnly;_thread=[[NSThread alloc]initWithTarget:self selector:@selector(run) object:nil];_thread.name=connectionOnly?@"iOSHotspot WiFi connection":@"iOSHotspot WiFi readback";[_thread start];}return self;
+ if((self=[super init])){
+  _connectionOnly=connectionOnly;
+  _ready=dispatch_semaphore_create(0);
+  _thread=[[NSThread alloc]initWithTarget:self selector:@selector(run) object:nil];
+  _thread.name=connectionOnly?@"iOSHotspot WiFi connection":@"iOSHotspot WiFi readback";
+  [_thread start];
+  dispatch_semaphore_wait(_ready,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+ }return self;
 }
 - (void)run {@autoreleasepool{
  if(wifiCreate&&wifiSchedule&&wifiUnschedule){_manager=wifiCreate(NULL,0);if(_manager)wifiSchedule(_manager,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);}
  NSPort *port=[NSMachPort port];[NSRunLoop.currentRunLoop addPort:port forMode:NSDefaultRunLoopMode];
+ dispatch_semaphore_signal(_ready);
  [NSRunLoop.currentRunLoop run];
  if(_manager){wifiUnschedule(_manager,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);CFRelease(_manager);_manager=NULL;}
 }}
-- (void)read:(void (^)(NSDictionary *))completion {
- // 同时最多一次查询，阻塞后不堆积线程或请求。
- if(_busy)return;_busy=YES;
- [self performSelector:@selector(readNow:) onThread:_thread withObject:[completion copy] waitUntilDone:NO];
-}
-- (void)readNow:(void (^)(NSDictionary *))completion {@autoreleasepool{
+- (NSDictionary *)collectValues {
  NSMutableDictionary *values=[NSMutableDictionary new];
  if(_connectionOnly){
   // 自动选路不等待可选MIS状态或密码查询，避免一个慢读数阻塞连接变化。
@@ -104,10 +196,44 @@ static BOOL IHWiFiAddressReady(void) {
   if((![name isKindOfClass:NSString.class]||![name length])&&copyDeviceAnswer)name=CFBridgingRelease(copyDeviceAnswer(CFSTR("UserAssignedDeviceName")));
   if([name isKindOfClass:NSString.class])values[@"ssid"]=name;
  }
- dispatch_async(dispatch_get_main_queue(),^{self->_busy=NO;completion(values);});
+ return values;
+}
+- (void)read:(void (^)(NSDictionary *))completion {
+ // 同时最多一次在途查询；若在途期间收到新请求，合并为单次尾随复读而不堆积并发线程。
+ @synchronized(self){
+  if(_busy){_pendingCompletion=[completion copy];return;}
+  _busy=YES;
+ }
+ [self performSelector:@selector(readNow:) onThread:_thread withObject:[completion copy] waitUntilDone:NO];
+}
+- (void)readNow:(void (^)(NSDictionary *))completion {@autoreleasepool{
+ NSDictionary *values=[self collectValues];
+ dispatch_async(dispatch_get_main_queue(),^{
+  void (^next)(NSDictionary *)=nil;
+  @synchronized(self){
+   if(self->_pendingCompletion){next=self->_pendingCompletion;self->_pendingCompletion=nil;}
+   else self->_busy=NO;
+  }
+  if(completion)completion(values);
+  if(next)[self performSelector:@selector(readNow:) onThread:self->_thread withObject:next waitUntilDone:NO];
+ });
 }}
-
+- (void)readSyncBox:(void (^)(NSDictionary *))block {@autoreleasepool{
+ NSDictionary *values=[self collectValues];
+ if(block)block(values);
+}}
+- (NSDictionary *)readSynchronouslyWithTimeout:(NSTimeInterval)timeout {
+ dispatch_semaphore_t sema=dispatch_semaphore_create(0);
+ __block NSDictionary *result=nil;
+ [self performSelector:@selector(readSyncBox:) onThread:_thread withObject:[^(NSDictionary *values){
+  result=[values copy];
+  dispatch_semaphore_signal(sema);
+ } copy] waitUntilDone:NO];
+ if(dispatch_semaphore_wait(sema,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(timeout*NSEC_PER_SEC)))!=0)return nil;
+ return result;
+}
 @end
+
 static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) {
  IHNetwork *network=(__bridge IHNetwork*)context;[network refresh];if(network.changed)network.changed();
 }
@@ -116,23 +242,16 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
  NSDictionary *_snapshot;NSString *_error;int _batteryToken;
  int _requestedDiscovery;BOOL _monitorsChanges;
  NSDictionary *_wifiReadback;NSDate *_credentialsReadAt;
+ NSDictionary *_sharingInterfaceIdentities;
  NSUInteger _radioGeneration;
- int _routeFD;dispatch_source_t _routeSource;
-
+ int _routeFD;dispatch_source_t _routeSource,_throttleTimer;
 }
 - (instancetype)init{return [self initWithMonitoring:YES];}
 - (instancetype)initForHotspotControl{return [self initWithMonitoring:NO];}
 - (instancetype)initWithMonitoring:(BOOL)monitor {
  if((self=[super init])){
   _batteryToken=-1;_routeFD=-1;_monitorsChanges=monitor;
-  void *sc=dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",RTLD_NOW);
-  copyValue=dlsym(sc,"SCDynamicStoreCopyValue");copyName=dlsym(sc,"SCDynamicStoreCopyComputerName");createStore=dlsym(sc,"SCDynamicStoreCreate");setKeys=dlsym(sc,"SCDynamicStoreSetNotificationKeys");setQueue=dlsym(sc,"SCDynamicStoreSetDispatchQueue");
-  copyMultiple=dlsym(sc,"SCDynamicStoreCopyMultiple");
-  void *gestalt=dlopen("/usr/lib/libMobileGestalt.dylib",RTLD_LAZY);copyDeviceAnswer=gestalt?dlsym(gestalt,"MGCopyAnswer"):NULL;
-  void *net=dlopen("/System/Library/PrivateFrameworks/Netrb.framework/Netrb",RTLD_NOW);netCreate=dlsym(net,"_NETRBClientCreate");netDestroy=dlsym(net,"_NETRBClientDestroy");netSet=dlsym(net,"_NETRBClientSetGlobalServiceState");netGet=dlsym(net,"_NETRBClientGetGlobalServiceState");
-  void *wifi=dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi",RTLD_NOW);wifiCreate=dlsym(wifi,"WiFiManagerClientCreate");wifiState=dlsym(wifi,"WiFiManagerClientGetMISState");wifiDiscovery=dlsym(wifi,"WiFiManagerClientGetMISDiscoveryState");wifiSet=dlsym(wifi,"WiFiManagerClientSetMISState");wifiSetDiscovery=dlsym(wifi,"WiFiManagerClientSetMISDiscoveryState");wifiPassword=dlsym(wifi,"WiFiManagerClientCopyMisPassword");
-  wifiSchedule=dlsym(wifi,"WiFiManagerClientScheduleWithRunLoop");wifiUnschedule=dlsym(wifi,"WiFiManagerClientUnscheduleFromRunLoop");wifiSetDiscoveryExt=dlsym(wifi,"WiFiManagerClientSetMISDiscoveryStateExt");
-  wifiDevices=dlsym(wifi,"WiFiManagerClientCopyDevices");wifiCurrentNetwork=dlsym(wifi,"WiFiDeviceClientCopyCurrentNetwork");wifiInterfaceName=dlsym(wifi,"WiFiDeviceClientGetInterfaceName");
+  IHLoadNetworkSymbols();
   if(netCreate)_client=netCreate(dispatch_get_main_queue(),nil,0);if(wifiCreate&&wifiSchedule&&wifiUnschedule)_wifi=wifiCreate(NULL,0);
   // Frida已核实：未调度manager时直接调用setter返回成功但不会启动ap1。
   if(_wifi&&wifiSchedule){wifiSchedule(_wifi,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);}
@@ -149,11 +268,13 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
      if(relevant){[strong refresh];if(strong.changed)strong.changed();}
     });int routeFD=_routeFD;dispatch_source_set_cancel_handler(_routeSource,^{close(routeFD);});dispatch_resume(_routeSource);
    }else if(_routeFD>=0){close(_routeFD);_routeFD=-1;}
+   NSDictionary *initial=[[IHWiFiReadback connectionShared] readSynchronouslyWithTimeout:0.2];
+   if(initial.count)_wifiReadback=initial;
   }
   [self refresh];
  }return self;
 }
-- (void)dealloc {if(_routeSource){dispatch_source_cancel(_routeSource);}if(_store){if(setQueue)setQueue(_store,NULL);CFRelease(_store);}if(_wifi){if(wifiUnschedule)wifiUnschedule(_wifi,CFRunLoopGetMain(),kCFRunLoopDefaultMode);CFRelease(_wifi);}if(_client&&netDestroy)netDestroy(_client);if(_batteryToken>=0)notify_cancel(_batteryToken);}
+- (void)dealloc {if(_throttleTimer){dispatch_source_cancel(_throttleTimer);_throttleTimer=nil;}if(_routeSource){dispatch_source_cancel(_routeSource);}if(_store){if(setQueue)setQueue(_store,NULL);CFRelease(_store);}if(_wifi){if(wifiUnschedule)wifiUnschedule(_wifi,CFRunLoopGetMain(),kCFRunLoopDefaultMode);CFRelease(_wifi);}if(_client&&netDestroy)netDestroy(_client);if(_batteryToken>=0)notify_cancel(_batteryToken);}
 
 - (BOOL)available{return !_error;}
 - (NSString*)error{return _error?:@"";}
@@ -175,7 +296,9 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     NSDictionary *hosts=[sharing[@"Hosts"] isKindOfClass:NSDictionary.class]?sharing[@"Hosts"]:@{};
     NSDictionary *ipv4=[self valueForKeyPath:@"State:/Network/Global/IPv4"];
     NSDictionary *ipv6=[self valueForKeyPath:@"State:/Network/Global/IPv6"];
-    BOOL wifiConnected=[_wifiReadback[@"wifiConnected"] boolValue]&&IHWiFiAddressReady();
+    NSDictionary *wifiLink=[self valueForKeyPath:@"State:/Network/Interface/en0/Link"];
+    BOOL wifiConnected=IHWiFiConnectionReady(IHWiFiAddressReady(),_wifiReadback[@"wifiConnected"],wifiLink[@"Active"]);
+    BOOL cellularConnected=IHCellularTransportReady(ipv4,ipv6);
     NSDictionary *vpnValues=copyMultiple?CFBridgingRelease(copyMultiple(_store,NULL,(__bridge CFArrayRef)@[@"State:/Network/Service/.*/VPN"])):nil;
     NSArray *vpnServices=IHConnectedVPNServices(vpnValues);
     BOOL vpnConnected=vpnServices.count||IHKernelVPNName(ipv4[@"PrimaryInterface"])||IHKernelVPNName(ipv6[@"PrimaryInterface"]);
@@ -183,12 +306,31 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     // 所有系统统一使用SC作为开关依据；可选MIS读数按实际导出能力异步取得。
     int wifi=_wifiReadback[@"wifiState"]?[_wifiReadback[@"wifiState"] intValue]:([sharing[@"UState"] intValue]==1023?1:0);
     int discovery=_wifiReadback[@"discoveryState"]?[_wifiReadback[@"discoveryState"] intValue]:_requestedDiscovery;
-    if(_monitorsChanges&&(!_credentialsReadAt||[NSDate.date timeIntervalSinceDate:_credentialsReadAt]>=2)){
-     _credentialsReadAt=NSDate.date;NSUInteger generation=_radioGeneration;__weak IHNetwork *weak=self;
-     void (^completion)(NSDictionary*)=^(NSDictionary *values){IHNetwork *strong=weak;if(!strong||generation!=strong->_radioGeneration)return;
-      NSMutableDictionary *updated=[strong->_wifiReadback mutableCopy]?:[NSMutableDictionary new];[updated addEntriesFromDictionary:values];
-      if([strong->_wifiReadback isEqual:updated])return;strong->_wifiReadback=updated;[strong refresh];if(strong.changed)strong.changed();};
-     [IHWiFiReadback.shared read:completion];[IHWiFiReadback.connectionShared read:completion];
+    if(_monitorsChanges){
+     NSTimeInterval elapsed=_credentialsReadAt?[NSDate.date timeIntervalSinceDate:_credentialsReadAt]:2.0;
+     if(!_credentialsReadAt||elapsed>=2.0){
+      if(_throttleTimer){dispatch_source_cancel(_throttleTimer);_throttleTimer=nil;}
+      _credentialsReadAt=NSDate.date;NSUInteger generation=_radioGeneration;__weak IHNetwork *weak=self;
+      void (^sharedCompletion)(NSDictionary*)=^(NSDictionary *values){IHNetwork *strong=weak;if(!strong||generation!=strong->_radioGeneration)return;
+       NSMutableDictionary *updated=[strong->_wifiReadback mutableCopy]?:[NSMutableDictionary new];[updated addEntriesFromDictionary:values];
+       if([strong->_wifiReadback isEqual:updated])return;strong->_wifiReadback=updated;[strong refresh];if(strong.changed)strong.changed();};
+      void (^connectionCompletion)(NSDictionary*)=^(NSDictionary *values){IHNetwork *strong=weak;if(!strong)return;
+       NSMutableDictionary *updated=[strong->_wifiReadback mutableCopy]?:[NSMutableDictionary new];[updated addEntriesFromDictionary:values];
+       if([strong->_wifiReadback isEqual:updated])return;strong->_wifiReadback=updated;[strong refresh];if(strong.changed)strong.changed();};
+      [IHWiFiReadback.shared read:sharedCompletion];[IHWiFiReadback.connectionShared read:connectionCompletion];
+     }else if(!_throttleTimer){
+      NSTimeInterval delay=MAX(0.05,2.0-elapsed);
+      _throttleTimer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
+      dispatch_source_set_timer(_throttleTimer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),DISPATCH_TIME_FOREVER,20*NSEC_PER_MSEC);
+      __weak IHNetwork *weak=self;
+      dispatch_source_set_event_handler(_throttleTimer,^{
+       IHNetwork *strong=weak;if(!strong)return;
+       if(strong->_throttleTimer){dispatch_source_cancel(strong->_throttleTimer);strong->_throttleTimer=nil;}
+       strong->_credentialsReadAt=nil;
+       [strong refresh];if(strong.changed)strong.changed();
+      });
+      dispatch_resume(_throttleTimer);
+     }
     }
     NSString *ssid=_wifiReadback[@"ssid"]?:@"",*password=_wifiReadback[@"password"]?:@"";
     NSArray *external=[sharing[@"ExternalInterfaces"] isKindOfClass:NSArray.class]?sharing[@"ExternalInterfaces"]:@[];
@@ -196,27 +338,45 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
     NSMutableArray *names=[NSMutableArray array];
     for(id item in external){if([item isKindOfClass:NSString.class])[names addObject:item];else if([item isKindOfClass:NSDictionary.class])for(NSString *key in @[@"InterfaceName",@"Name",@"interfaceName"])if([item[key] isKindOfClass:NSString.class]){[names addObject:item[key]];break;}}
     BOOL requested=[sharing[@"UState"] intValue]==1023;
-    BOOL on=requested&&!IHSharingIsUnavailableEmpty(sharing);
+    BOOL on=IHSharingIsReady(sharing);
+    if(on&&![_snapshot[@"hotspotRequested"] boolValue])_sharingInterfaceIdentities=@{};
+    if(on){
+     // 保存本轮系统实际发布的内侧接口身份，关闭时即使SC提前清空列表也能核对。
+     NSMutableDictionary *record=[_sharingInterfaceIdentities mutableCopy]?:[NSMutableDictionary new];
+     NSDictionary *current=IHSharingInterfaceIdentities(sharing);
+     for(NSString *name in current)if(!record[name])record[name]=current[name];
+     _sharingInterfaceIdentities=record;
+    }
     BOOL active=internal.count>0 && wifi>0;
     _snapshot=@{@"wifiConnected":@(wifiConnected),@"vpnConnected":@(vpnConnected),@"hotspotOn":@(on),@"hotspotRequested":@(requested),@"active":@(active),@"state":@(state),@"reason":@(reason),@"wifiState":@(wifi),@"discoveryState":@(discovery),@"ssid":ssid?:@"",@"password":password?:@"",@"clientCount":hosts[@"Current"]?:@0,@"maxClients":hosts[@"Max"]?:@0,@"transportCounts":hosts[@"Type"]?:@{},@"externalInterfaces":external,@"internalInterfaces":internal,@"upstream":[names componentsJoinedByString:@", "],@"primaryInterface":ipv4[@"PrimaryInterface"]?:@"",@"sharing":sharing};
-    NSMutableDictionary *withVPN=[_snapshot mutableCopy];withVPN[@"connectedVPNServiceIDs"]=vpnServices;_snapshot=withVPN;
+    NSMutableDictionary *withVPN=[_snapshot mutableCopy];withVPN[@"connectedVPNServiceIDs"]=vpnServices;withVPN[@"cellularConnected"]=@(cellularConnected);_snapshot=withVPN;
 }
 - (BOOL)setHotspot:(BOOL)on error:(NSError**)error {
+    return [self setHotspot:on until:IHMonotonicTime()+(double)IHRadioStopTimeout error:error];
+}
+- (BOOL)stopHotspotUntil:(double)deadline error:(NSError**)error {
+    return [self setHotspot:NO until:MIN(deadline,IHMonotonicTime()+(double)IHRadioStopTimeout) error:error];
+}
+- (BOOL)setHotspot:(BOOL)on until:(double)deadline error:(NSError**)error {
+    if(!on&&IHMonotonicTime()>=deadline){if(error)*error=[NSError errorWithDomain:NSPOSIXErrorDomain code:ETIMEDOUT userInfo:@{NSLocalizedDescriptionKey:@"热点关闭已超出本次停止期限，保留恢复日志。"}];return NO;}
     if(!self.available){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:1 userInfo:@{NSLocalizedDescriptionKey:self.error}];return NO;}
+    NSDictionary *stoppingInterfaces=[_sharingInterfaceIdentities copy]?:@{};
     // 该 ABI 已用指定 iOS16.2 的 REA 代码与只读 probe 核实；结果再以系统状态确认。
     if(![self setGlobalState:on?1023:1022]){if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:2 userInfo:@{NSLocalizedDescriptionKey:@"系统拒绝修改热点状态。"}];return NO;}
+    if(on&&![_snapshot[@"hotspotOn"] boolValue])_sharingInterfaceIdentities=@{};
     // 系统原生开关仅发Netrb状态；不再直接强设Wi-Fi MIS状态。
     if(_wifi&&wifiSetDiscovery)wifiSetDiscovery(_wifi,on?1:0);
     _requestedDiscovery=on?1:0;
     _radioGeneration++;NSMutableDictionary *cached=[_wifiReadback mutableCopy];[cached removeObjectsForKeys:@[@"wifiState",@"discoveryState"]];_wifiReadback=cached;
     if(!on){
      // 关闭请求返回时USB组件可能仍在销毁服务，必须等待其完成后才能切换来源。
-     BOOL stopped=NO;double deadline=IHMonotonicTime()+IHRadioStopTimeout;do{
+     BOOL stopped=NO;do{
       NSDictionary *value=[self valueForKeyPath:@"com.apple.MobileInternetSharing"];
-      if(IHSharingIsStopped(value)){stopped=YES;break;}
+      if(IHSharingIsStoppedWithInterfaces(value,stoppingInterfaces)){stopped=YES;break;}
       usleep(50000);
      }while(IHMonotonicTime()<deadline);
      if(!stopped){[self refresh];if(error)*error=[NSError errorWithDomain:@"iOSHotspot" code:4 userInfo:@{NSLocalizedDescriptionKey:@"系统仍在关闭共享接口，请稍后再切换来源。"}];return NO;}
+     _sharingInterfaceIdentities=@{};
     }
     if(on&&_wifi&&wifiSetDiscoveryExt){
      // 只打开原生发现状态，不强设频段；最大兼容性继续由系统保存的用户选项决定。

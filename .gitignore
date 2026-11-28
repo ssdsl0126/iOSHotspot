@@ -4,6 +4,7 @@
 !/.gitmodules
 !/README.md
 !/README.en.md
+!/CHANGELOG.md
 !/Makefile
 !/src/
 !/packaging/
@@ -13,6 +14,9 @@
 /scripts/*
 !/scripts/build.sh
 !/scripts/package.sh
+!/tests/
+/tests/*
+!/tests/vpn_memory_policy_tests.c
 /third_party/*
 !/third_party/libroot
 !/third_party/qrcodegen

@@ -23,9 +23,9 @@ python3 - "$PRODUCTS" "$SCHEME" <<'VARIANT'
 import pathlib, subprocess, sys
 products, scheme = pathlib.Path(sys.argv[1]), sys.argv[2]
 binaries = ['iOSHotspot.app/iOSHotspot', 'iOSHotspotCC.bundle/iOSHotspotCC',
-            'iOSHotspotPrefs.bundle/iOSHotspotPrefs', 'ioshotspotd', 'ioshotspot-vpn16',
+            'iOSHotspotPrefs.bundle/iOSHotspotPrefs', 'ioshotspotd',
             'ioshotspot-vpn-connect', 'ioshotspot-paths', 'iOSHotspotSource.dylib',
-            'iOSHotspotNamed16Misd.dylib', 'iOSHotspotNamed16Provider.dylib']
+            'iOSHotspotSharing.dylib', 'iOSHotspotVPNMemory.dylib']
 for name in binaries:
     dependencies = subprocess.check_output(['xcrun', 'otool', '-arch', 'all', '-L', str(products / name)], text=True)
     uses_roothide = '@loader_path/.jbroot/usr/lib/libroothide.dylib' in dependencies
@@ -59,15 +59,15 @@ set_library_id() {
 cp -R "$PRODUCTS/iOSHotspot.app" "$PAYLOAD/Applications/"
 cp -R "$PRODUCTS/iOSHotspotCC.bundle" "$PAYLOAD/Library/ControlCenter/Bundles/"
 cp -R "$PRODUCTS/iOSHotspotPrefs.bundle" "$PAYLOAD/Library/PreferenceBundles/"
-for helper in ioshotspotd ioshotspot-vpn16 ioshotspot-vpn-connect ioshotspot-paths; do
+for helper in ioshotspotd ioshotspot-vpn-connect ioshotspot-paths; do
  cp "$PRODUCTS/$helper" "$PAYLOAD/usr/libexec/$helper"
 done
-for library in iOSHotspotSource iOSHotspotNamed16Misd iOSHotspotNamed16Provider; do
+for library in iOSHotspotSource iOSHotspotSharing iOSHotspotVPNMemory; do
  cp "$PRODUCTS/$library.dylib" "$PAYLOAD/Library/MobileSubstrate/DynamicLibraries/"
  case $library in
   iOSHotspotSource) filter=SourceHook ;;
-  iOSHotspotNamed16Misd) filter=Named16Misd ;;
-  iOSHotspotNamed16Provider) filter=Named16Provider ;;
+  iOSHotspotSharing) filter=SharingHooks ;;
+  iOSHotspotVPNMemory) filter=MemoryHooks ;;
  esac
  cp "src/tweak/$filter.plist" "$PAYLOAD/Library/MobileSubstrate/DynamicLibraries/$library.plist"
  set_library_id "/Library/MobileSubstrate/DynamicLibraries/$library.dylib"
@@ -91,12 +91,15 @@ if sys.argv[2] == 'roothide':
 (stage/'Applications/iOSHotspot.app/Acknowledgements.txt').write_text(licenses)
 LICENSE
 "$SIGNER" -S"$ENTITLEMENTS/app.plist" "$PAYLOAD/Applications/iOSHotspot.app/iOSHotspot"
-for helper in ioshotspotd ioshotspot-vpn16 ioshotspot-paths; do
+for helper in ioshotspotd ioshotspot-paths; do
  "$SIGNER" -S"$ENTITLEMENTS/daemon.plist" "$PAYLOAD/usr/libexec/$helper"
 done
 "$SIGNER" -S"$ENTITLEMENTS/vpn-connect.plist" "$PAYLOAD/usr/libexec/ioshotspot-vpn-connect"
 mkdir -p "$STAGE/DEBIAN"
-cp packaging/{control,preinst,postinst,prerm} "$STAGE/DEBIAN/"
+cp packaging/{control,preinst,postinst,prerm,postrm} "$STAGE/DEBIAN/"
+# 控制归档在 preinst 前解开，提供本次已签名的停机预检助手。
+cp "$PAYLOAD/usr/libexec/ioshotspot-paths" "$STAGE/DEBIAN/ioshotspot-preflight"
+chmod 755 "$STAGE/DEBIAN/ioshotspot-preflight"
 python3 - "$STAGE/DEBIAN/control" "$ARCHITECTURE" "$DEB_VERSION" "$SCHEME" <<'CONTROL'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
@@ -107,7 +110,7 @@ for index, line in enumerate(lines):
     if line.startswith('Depends: ') and sys.argv[4] == 'roothide': lines[index] += ', roothide'
 path.write_text('\n'.join(lines) + '\n')
 CONTROL
-chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm}
+chmod 755 "$STAGE/DEBIAN/"{preinst,postinst,prerm,postrm}
 PACKAGE="$OUTPUT/com.newbie.ioshotspot_${DEB_VERSION}_${ARCHITECTURE}.deb"
 dpkg-deb --root-owner-group -b "$STAGE" "$PACKAGE"
 shasum -a 256 "$PACKAGE"

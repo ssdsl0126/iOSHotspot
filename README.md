@@ -9,7 +9,7 @@
 ## 使用前准备
 
 - 最低部署版本为 **iOS 15.0**；当前 Release 提供 rootless `iphoneos-arm64` 软件包，请使用与越狱环境匹配的安装工具。
-- 本源码适配增加 RootHide `iphoneos-arm64e` 构建。需要能够向 `wifid`、`UserEventAgent` 和 `misd` 注入模块的完整越狱；独立 Bootstrap 或仅支持 App 注入的环境不在支持范围内。
+- 本源码适配增加 RootHide `iphoneos-arm64e` 构建。需要能够向 `wifid`、`UserEventAgent`、`misd` 和 `runningboardd` 注入模块的完整越狱；独立 Bootstrap 或仅支持 App 注入的环境不在支持范围内。
 - 请在已插入 SIM 卡、蜂窝数据可用的环境下使用。无卡场景不在当前适配范围内。
 - 选择 Wi-Fi 或 VPN 来源时，先确保手机已经连接对应网络。
 - 控制中心按钮需要安装兼容当前系统的 **CCSupport**；App 本身不依赖这个可选入口。
@@ -43,12 +43,14 @@
 | VPN | 先连接 VPN，等待隧道、地址和路由就绪，再开启热点。 |
 | 自动 | 按 **已连接 VPN → 已连接 Wi-Fi → 蜂窝** 的优先级跟随当前连接。 |
 
-自动模式切换来源时会重建热点，客户端可能短暂断开。手动关闭热点后，自动模式不会自行重开。固定 VPN 来源下，VPN 断开或主隧道变化时会关闭热点，避免切换到其他网络。
+自动与 VPN 模式共用保持热点的转发实现，切换出口时保留无线连接和客户端地址。手动关闭热点后，自动模式不会自行重开。固定 VPN 来源下，VPN 断开时暂停转发并保留热点，重连就绪后恢复，不会回退到直连。
 
 ### VPN 选项
 
+VPN 进程内存扩容默认开启，与热点开关独立。按设备物理内存自动选择目标上限：2 GB → 128 MiB、3 GB → 250 MiB、4 GB → 320 MiB、6 GB → 384 MiB、8 GB → 512 MiB、12 GB 及以上 → 768 MiB。该功能只提高 VPN 扩展的允许上限，不会预先占用这些内存；通过注入 runningboardd，跟随系统的 VPN 内存限额事件（iOS 16 及以上）或进程优先级事件（iOS 15）提高上限；VPN 重连后自动生效，不增加定时扫描或独立守护进程。整机内存不足时系统仍可能回收进程。
+
 - **自动开启 VPN**：用于固定选择 **VPN** 来源时，请求连接系统当前选中的 VPN；自动模式只跟随已有连接，不主动连接 VPN。
-- **VPN IPv6 共享**：默认关闭。需要使用时，先关闭热点，确认 VPN 本身已启用 IPv6且地址、路由可用，再开启此选项并重新打开热点。
+- **VPN IPv6 共享**：默认关闭，可在热点运行时切换。需要 VPN 本身支持 IPv6，且地址和路由可用。
 
 “VPN IPv6 共享”只控制 VPN 来源。蜂窝和 Wi-Fi 来源的 IPv6 取决于上游网络与系统的前缀通告；客户端获取 IPv6 可能比 IPv4 慢一些。
 
@@ -97,8 +99,8 @@ make roothide
 # 等效入口：make build IH_PACKAGE_SCHEME=roothide
 ```
 
-生成的 RootHide 包为 `build/release/com.newbie.ioshotspot_0.2.47+roothide1_iphoneos-arm64e.deb`。该入口使用 `packaging/roothide.xcconfig` 和随源码提供的官方 [RootHide devkit API 文件](third_party/roothide-devkit/README.md)，无需安装 Theos 或使用 RootHide Patcher。控制中心入口仍需另外安装兼容当前系统的 CCSupport。
+生成的 RootHide 包为 `build/release/com.newbie.ioshotspot_0.2.97+roothide1_iphoneos-arm64e.deb`。该入口使用 `packaging/roothide.xcconfig` 和随源码提供的官方 [RootHide devkit API 文件](third_party/roothide-devkit/README.md)，无需安装 Theos 或使用 RootHide Patcher。控制中心入口仍需另外安装兼容当前系统的 CCSupport。
 
 也可打开 `iOSHotspot.xcodeproj`，选择 **iOSHotspot** scheme 和 iOS 真机目标进行构建；Xcode 默认构建 rootless 版本。所有 `.deb` 均输出到 `build/release/`。依赖通过子模块引用原仓库：[libroot](https://github.com/opa334/libroot)、[QR Code generator](https://github.com/nayuki/QR-Code-generator)。
 
-RootHide 适配当前的验证范围限于本地编译与软件包检查；设备安装、三个宿主的实际注入，以及蜂窝、Wi-Fi 和 VPN 共享行为仍需真机验证。
+本次 RootHide 分支更新仅同步源码并完成静态检查，未重新编译或发布 RootHide 安装包；设备安装、模块实际注入，以及蜂窝、Wi-Fi 和 VPN 共享行为仍需验证。

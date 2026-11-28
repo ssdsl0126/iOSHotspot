@@ -160,7 +160,8 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
 @property(nonatomic, strong) NSDictionary *systemSnapshot;
 @property(nonatomic, strong) NSSet<NSString *> *ownMACs;
 @property(nonatomic, strong) NSDictionary<NSString *, NSString *> *leaseNames;
-@property(nonatomic, strong) NSDate *leaseModificationDate;
+@property(nonatomic, strong) NSDictionary *leaseFileSignature;
+@property(nonatomic, copy) NSString *leaseFilePath;
 @property(nonatomic, copy, readwrite, nullable) NSError *lastError;
 @property(nonatomic, strong) NSDictionary *interfaceErrors;
 @property(nonatomic, strong) NSDate *lastAnnouncement;
@@ -171,6 +172,13 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
 @end
 
 @implementation IHClients
+@synthesize changed = _changed, lastError = _lastError;
+
+- (void (^)(void))changed { @synchronized(self) { return _changed; } }
+- (void)setChanged:(void (^)(void))changed { @synchronized(self) { _changed = [changed copy]; } }
+- (NSError *)lastError { @synchronized(self) { return _lastError; } }
+- (void)setLastError:(NSError *)lastError { @synchronized(self) { _lastError = [lastError copy]; } }
+
 - (instancetype)initWithQueue:(dispatch_queue_t)queue {
     self = [super init];
     if (self) {
@@ -180,6 +188,7 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
         _systemSnapshot = @{};
         _ownMACs = [NSSet new];
         _leaseNames = @{};
+        _leaseFilePath = @"/var/db/dhcpd_leases";
         _interfaceErrors = @{};
         dispatch_queue_set_specific(queue, (__bridge const void *)self, (__bridge void *)self, NULL);
     }
@@ -199,7 +208,8 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
 - (void)announceIfNeeded:(BOOL)urgent at:(NSDate *)date {
     if (!urgent && self.lastAnnouncement && [date timeIntervalSinceDate:self.lastAnnouncement] < 1) return;
     self.lastAnnouncement = date;
-    if (self.changed) self.changed();
+    void (^callback)(void) = self.changed;
+    if (callback) callback();
 }
 - (void)stop {
     [self onQueue:^{
@@ -217,7 +227,7 @@ static NSSet<NSString *> *IHSystemInterfaceNames(id raw) {
         self.historyClearedAt = NSDate.date;
         [self.records removeAllObjects];
         self.leaseNames = @{};
-        self.leaseModificationDate = nil;
+        self.leaseFileSignature = nil;
         [self announceIfNeeded:YES at:self.historyClearedAt];
     }];
 }
@@ -433,21 +443,50 @@ failedWithSavedError:
     }
 }
 - (void)reloadLeaseNames {
-    NSString *path = @"/var/db/dhcpd_leases";
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
-    if (!attributes || [attributes[NSFileSize] unsignedLongLongValue] > 1048576) { self.leaseNames = @{}; self.leaseModificationDate = nil; return; }
-    NSDate *modified = attributes[NSFileModificationDate];
-    if ([modified isEqualToDate:self.leaseModificationDate]) return;
-    self.leaseModificationDate = modified;
-    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingUncached error:NULL];
-    if (data.length > 1048576) return;
+    NSString *path = self.leaseFilePath ?: @"/var/db/dhcpd_leases";
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { self.leaseNames = @{}; self.leaseFileSignature = nil; return; }
+    struct stat st = {0};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 1048576) {
+        close(fd); self.leaseNames = @{}; self.leaseFileSignature = nil; return;
+    }
+    NSDictionary *signature = @{
+        @"ino": @((unsigned long long)st.st_ino),
+        @"size": @((unsigned long long)st.st_size),
+        @"sec": @((long long)st.st_mtimespec.tv_sec),
+        @"nsec": @((long long)st.st_mtimespec.tv_nsec)
+    };
+    if ([signature isEqualToDictionary:self.leaseFileSignature]) { close(fd); return; }
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
+    size_t offset = 0;
+    while (offset < data.length) {
+        ssize_t n = read(fd, (char *)data.mutableBytes + offset, data.length - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        offset += (size_t)n;
+    }
+    struct stat stAfter = {0};
+    BOOL statAfterOK = (fstat(fd, &stAfter) == 0);
+    close(fd);
+    if (!statAfterOK || offset != data.length || stAfter.st_size != st.st_size ||
+        stAfter.st_mtimespec.tv_sec != st.st_mtimespec.tv_sec || stAfter.st_mtimespec.tv_nsec != st.st_mtimespec.tv_nsec) {
+        return;
+    }
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text) return;
     NSMutableDictionary *names = [NSMutableDictionary new];
     NSMutableDictionary *entry = nil;
+    BOOL malformed = NO;
     for (NSString *raw in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSString *line = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if ([line isEqual:@"{"]) { entry = [NSMutableDictionary new]; continue; }
+        if (!line.length) continue;
+        if ([line isEqual:@"{"]) {
+            if (entry) { malformed = YES; break; }
+            entry = [NSMutableDictionary new];
+            continue;
+        }
         if ([line isEqual:@"}"]) {
+            if (!entry) { malformed = YES; break; }
             NSString *identity = IHNormalizedMAC(entry[@"hw_address"]);
             NSString *name = entry[@"name"];
             if (identity && name.length && name.length <= 128 && [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound) names[identity] = name;
@@ -462,7 +501,9 @@ failedWithSavedError:
         if ([value hasPrefix:@"\""] && [value hasSuffix:@"\""] && value.length >= 2) value = [value substringWithRange:NSMakeRange(1, value.length - 2)];
         entry[key] = value;
     }
+    if (entry != nil || malformed) return;
     self.leaseNames = names;
+    self.leaseFileSignature = signature;
 }
 - (NSDictionary *)transportForInterface:(NSString *)name {
     if ([name isEqual:@"ap1"]) return @{@"transport": @"Wi-Fi", @"transportSource": @"interface", @"transportInferred": @NO};
