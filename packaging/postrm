@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+case ${1:-remove} in remove|purge) ;; *) exit 0 ;; esac
+# 文件删除后重载宿主，卸载本项目的内存限额 Hook；升级由 postinst 统一重载。
+for domain in system user/foreground user/501 gui/501; do
+ if launchctl print "$domain/com.apple.runningboardd" >/dev/null 2>&1; then
+  launchctl kickstart -k "$domain/com.apple.runningboardd"
+  break
+ fi
+done

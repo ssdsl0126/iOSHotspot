@@ -21,6 +21,7 @@
 				3C41D508F131F5E2476044DD /* PBXTargetDependency */,
 				68FFC7502C82744ADAAF90E5 /* PBXTargetDependency */,
 				97AB219F57E1C749890814BA /* PBXTargetDependency */,
+				3D563B01322E68475F308E8E /* PBXTargetDependency */,
 				08B3DF9DC0983F4D2BF2FA4D /* PBXTargetDependency */,
 			);
 			name = iOSHotspotPackage;
@@ -92,6 +93,10 @@
 		F8689601420A5A8B263177D0 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 586930A0C359A2E2D70E53A3 /* UIKit.framework */; };
 		FBE34B4B180C5BBB2B7F39A1 /* IHNetwork.m in Sources */ = {isa = PBXBuildFile; fileRef = 9D0A2DB43E3BBC398B13F97C /* IHNetwork.m */; };
 		FE5E3E593EA4E7CB24424948 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 855318B9911408B0D0243428 /* NetworkExtension.framework */; };
+		2150002F46CE65DA0810C8F2 /* MemoryHooks.m in Sources */ = {isa = PBXBuildFile; fileRef = 23315DD1AA306D204B306981 /* MemoryHooks.m */; };
+		33CE4ECC4E29F6EE6D7DB8A1 /* libroot_dyn.a in Frameworks */ = {isa = PBXBuildFile; fileRef = EA3D63F4BDB07AE4A3BCAF98 /* libroot_dyn.a */; };
+		B5E6BB0D8D9CA48AC4AA4964 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 985355874921CEC71A511A96 /* Foundation.framework */; };
+		9CFE0C9ADF7561B8C7FDCE61 /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2F08B68555CAB38961ED31CA /* SystemConfiguration.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -221,6 +226,20 @@
 			remoteGlobalIDString = D0892E5C91AA6F5CE3689374;
 			remoteInfo = libroot_dyn;
 		};
+		D1F9A07C540CEF7825E9C567 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C3A513947651427E2EB59E88 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0892E5C91AA6F5CE3689374;
+			remoteInfo = libroot_dyn;
+		};
+		2DAAA0C2B80D720C80E6ECB9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C3A513947651427E2EB59E88 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 62BA650D0376ADFC241B2381;
+			remoteInfo = iOSHotspotVPNMemory;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -263,6 +282,8 @@
 		EA3D63F4BDB07AE4A3BCAF98 /* libroot_dyn.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libroot_dyn.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA435407E382F2C51D814991 /* IHQRCode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IHQRCode.m; sourceTree = "<group>"; };
 		FA5CA2FED9A33A4EAD110FAD /* SharingHooks.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SharingHooks.m; sourceTree = "<group>"; };
+		9C8AC75337E1620D3C759F92 /* iOSHotspotVPNMemory.dylib */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "compiled.mach-o.dylib"; path = iOSHotspotVPNMemory.dylib; sourceTree = BUILT_PRODUCTS_DIR; };
+		23315DD1AA306D204B306981 /* MemoryHooks.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MemoryHooks.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -345,6 +366,16 @@
 			files = (
 				41A57EC45F6580BAAA078D54 /* libroot_dyn.a in Frameworks */,
 				A31EF975E10A2218258476A9 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ACA03C88CECB134B604A5F62 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				33CE4ECC4E29F6EE6D7DB8A1 /* libroot_dyn.a in Frameworks */,
+				B5E6BB0D8D9CA48AC4AA4964 /* Foundation.framework in Frameworks */,
+				9CFE0C9ADF7561B8C7FDCE61 /* SystemConfiguration.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -509,6 +540,7 @@
 		D198553E2BE3D70D31FD6701 /* tweak */ = {
 			isa = PBXGroup;
 			children = (
+				23315DD1AA306D204B306981 /* MemoryHooks.m */,
 				FA5CA2FED9A33A4EAD110FAD /* SharingHooks.m */,
 				0EAF4D597C24A2E849E582E2 /* SourceHook.m */,
 				837C9FA1D868029991EE8E9D /* WiFiPrefix.m */,
@@ -524,6 +556,7 @@
 				56046AAF79AD42025F0118B0 /* iOSHotspotApp.app */,
 				50ABAD8177953F334712C95D /* iOSHotspotCC.bundle */,
 				52AA02FA93D40D65E1F5FDCF /* ioshotspotd */,
+				9C8AC75337E1620D3C759F92 /* iOSHotspotVPNMemory.dylib */,
 				3C3B682C93F257AB2E59CC92 /* iOSHotspotSharing.dylib */,
 				971A021B85270239693A59F2 /* iOSHotspotPrefs.bundle */,
 				BF962E374E740E94244B77A4 /* iOSHotspotSource.dylib */,
@@ -705,6 +738,25 @@
 			productReference = 50ABAD8177953F334712C95D /* iOSHotspotCC.bundle */;
 			productType = "com.apple.product-type.bundle";
 		};
+		62BA650D0376ADFC241B2381 /* iOSHotspotVPNMemory */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 287E85F34B4D4A966F664C2B /* Build configuration list for PBXNativeTarget "iOSHotspotVPNMemory" */;
+			buildPhases = (
+				FC9D42DC2C1119641D0B5FB5 /* Sources */,
+				ACA03C88CECB134B604A5F62 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D71066FDF8BC841EB8F20C9A /* PBXTargetDependency */,
+			);
+			name = iOSHotspotVPNMemory;
+			packageProductDependencies = (
+			);
+			productName = iOSHotspotVPNMemory;
+			productReference = 9C8AC75337E1620D3C759F92 /* iOSHotspotVPNMemory.dylib */;
+			productType = "com.apple.product-type.library.dynamic";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -738,6 +790,7 @@
 				EE6E4653644DA5CC609AD4E0 /* iOSHotspotCC */,
 				E137537BA73DC9FCA95B7905 /* iOSHotspotPrefs */,
 				A90C2F8897A46606C43FEB7B /* iOSHotspotSource */,
+				62BA650D0376ADFC241B2381 /* iOSHotspotVPNMemory */,
 				AE528DB2AEADA903F25E0CD9 /* iOSHotspotSharing */,
 				7EA9B1599545014F80161E6E /* iOSHotspotPackage */,
 			);
@@ -867,6 +920,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FC9D42DC2C1119641D0B5FB5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2150002F46CE65DA0810C8F2 /* MemoryHooks.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -949,6 +1010,16 @@
 			isa = PBXTargetDependency;
 			target = D0892E5C91AA6F5CE3689374 /* libroot_dyn */;
 			targetProxy = EAC2E0E4CF01DE755BB6CE19 /* PBXContainerItemProxy */;
+		};
+		D71066FDF8BC841EB8F20C9A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0892E5C91AA6F5CE3689374 /* libroot_dyn */;
+			targetProxy = D1F9A07C540CEF7825E9C567 /* PBXContainerItemProxy */;
+		};
+		3D563B01322E68475F308E8E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 62BA650D0376ADFC241B2381 /* iOSHotspotVPNMemory */;
+			targetProxy = 2DAAA0C2B80D720C80E6ECB9 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1197,7 +1268,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 65;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1213,7 +1284,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.94\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.97\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1234,7 +1305,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.94;
+				MARKETING_VERSION = 0.2.97;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
@@ -1493,7 +1564,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				CODE_SIGNING_REQUIRED = NO;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 62;
+				CURRENT_PROJECT_VERSION = 65;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1510,7 +1581,7 @@
 					"$(inherited)",
 					"PRIVATE=1",
 					"IPHONEOS_ARM64=1",
-					"IH_BUILD_VERSION=\\\"0.2.94\\\"",
+					"IH_BUILD_VERSION=\\\"0.2.97\\\"",
 				);
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
 				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
@@ -1531,7 +1602,7 @@
 					"@loader_path/../../../usr/lib",
 					"@loader_path/../../../../usr/lib",
 				);
-				MARKETING_VERSION = 0.2.94;
+				MARKETING_VERSION = 0.2.97;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = NO;
@@ -1543,6 +1614,54 @@
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
+		};
+		E9990B6BF3B81C9503983F04 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = (
+					arm64,
+					arm64e,
+				);
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXECUTABLE_PREFIX = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_NAME = iOSHotspotVPNMemory;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A2DE891BD82AAAD88927D4A2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = (
+					arm64,
+					arm64e,
+				);
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXECUTABLE_PREFIX = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_NAME = iOSHotspotVPNMemory;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
@@ -1642,6 +1761,15 @@
 			buildConfigurations = (
 				74B0EFEC9C649BC44FEB79E9 /* Debug */,
 				D6FF955C2D0608A7F4F60B3E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		287E85F34B4D4A966F664C2B /* Build configuration list for PBXNativeTarget "iOSHotspotVPNMemory" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E9990B6BF3B81C9503983F04 /* Debug */,
+				A2DE891BD82AAAD88927D4A2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

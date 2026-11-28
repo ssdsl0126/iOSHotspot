@@ -48,6 +48,8 @@ Automatic and VPN modes share the same forwarding backend and preserve the wirel
 
 ### VPN options
 
+VPN extension memory expansion is enabled by default, independently of hotspot sharing. Target limits adapt to physical RAM: 2 GB → 128 MiB, 3 GB → 250 MiB, 4 GB → 320 MiB, 6 GB → 384 MiB, 8 GB → 512 MiB, and 12 GB or more → 768 MiB. Raising a limit does not reserve that memory. A hook in runningboardd raises VPN limits on memory-limit writes (iOS 16 and later) or process-priority events (iOS 15), including after reconnects, without periodic scanning or an additional daemon. System-wide memory pressure can still terminate processes.
+
 - **自动开启 VPN** (Automatically Connect VPN): when the source is fixed to **VPN**, requests a connection to the VPN currently selected by the system. Automatic source mode only follows existing connections and does not initiate VPN connections.
 - **VPN IPv6 共享** (VPN IPv6 Sharing): off by default and can be changed while the hotspot is running. The VPN must support IPv6 with valid addresses and routes.
 

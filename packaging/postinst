@@ -81,6 +81,9 @@ stage='重载共享模块宿主'
 reload_service com.apple.MobileInternetSharing
 reload_service com.apple.wifid
 reload_service com.apple.UserEventAgent-System
+stage='加载事件驱动 VPN 内存模块'
+reload_service com.apple.runningboardd
+"$helper" verify-memory-hook
 stage='核对三个模块宿主'
 "$helper" verify-hooks
 # 后台初始化会连接共享及Wi-Fi服务；宿主全部重载就绪后再启动，避免连接到正退出的旧进程。

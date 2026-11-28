@@ -3,6 +3,7 @@
 #import "IHStore.h"
 #import "IHClients.h"
 #import "IHVPNConnector.h"
+#import "IHVPNMemory.h"
 #import "../common/IHSharingRuntime.h"
 #import "../common/IHProtocol.h"
 #import "../common/IHUnixSocket.h"
@@ -274,6 +275,7 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  result[@"automaticSource"]=@{@"active":@([_store.config[@"source"] isEqual:@"auto"]),@"requested":@(_sharingRequested),@"wirelessPreserved":@(live),@"phase":_sharingFailed?@"failed":_waitingForUpstream?@"waitingUpstream":(_sharingRequested&&!_liveGateOpen)?(vpnSelected?@"waitingVPN":@"switching"):@"idle"};
  result[@"version"]=@IH_BUILD_VERSION;result[@"osVersion"]=[NSProcessInfo processInfo].operatingSystemVersionString;
  result[@"vpnAutoConnect"]=_vpnConnector.state?:@{@"supported":@NO,@"busy":@NO,@"phase":@"idle",@"error":@""};
+ result[@"vpnMemory"]=IHVPNMemorySnapshot();
  result[@"batteryPercent"]=@([_network batteryPercent]);result[@"measuredInterface"]=_measuredInterface?:@"";result[@"statisticsScope"]=@"本月仅包含最近30天；上下行仅累计实际热点内侧接口，含网络协议开销。";
  result[@"capabilities"]=@{@"nativeBackend":@(_network.available),@"cellular":@(_network.available),@"auto":@YES,@"wifi":@YES,@"vpn":capabilities[@"liveSwitchReady"],@"clientIdentity":@YES,@"powerPollingWhileOff":@NO};
  return result;
@@ -382,7 +384,7 @@ int main(int argc,char **argv){@autoreleasepool{
  signal(SIGPIPE,SIG_IGN);
  if(argc>1){NSError *error=nil;NSMutableDictionary *request=[@{@"command":@(argv[1])} mutableCopy];if(argc>2){id args=[NSJSONSerialization JSONObjectWithData:[@(argv[2]) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:&error];if([args isKindOfClass:NSDictionary.class])[request addEntriesFromDictionary:args];else{fprintf(stderr,"invalid JSON\n");return 2;}}
  NSDictionary *response=IHRequest(request,&error);if(!response){fprintf(stderr,"%s\n",error.localizedDescription.UTF8String);return 1;}NSData *data=[NSJSONSerialization dataWithJSONObject:response options:NSJSONWritingPrettyPrinted error:nil];fwrite(data.bytes,1,data.length,stdout);fputc('\n',stdout);return [response[@"ok"] boolValue]?0:2;}
- service=[IHService new];int fd=socket(AF_UNIX,SOCK_STREAM,0);if(fd<0)return 1;
+ IHVPNMemoryStart();service=[IHService new];int fd=socket(AF_UNIX,SOCK_STREAM,0);if(fd<0)return 1;
  fcntl(fd,F_SETFD,FD_CLOEXEC);
  unlink(IHSocketPath.fileSystemRepresentation);
  if(IHUnixSocketOperation(fd,IHSocketPath,YES)<0||listen(fd,8)<0)return 2;chown(IHSocketPath.fileSystemRepresentation,0,501);chmod(IHSocketPath.fileSystemRepresentation,0660);fcntl(fd,F_SETFL,O_NONBLOCK);

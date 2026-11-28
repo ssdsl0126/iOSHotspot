@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <dlfcn.h>
 #include <signal.h>
+#include <notify.h>
+#import "../common/IHVPNMemoryEvents.h"
 
 static BOOL IHPathError(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:@"iOSHotspot.Paths" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
@@ -84,6 +86,23 @@ static BOOL IHVerifyHooks(void) {
     fprintf(stderr, "iOSHotspot hook load check failed: wifid=%d UserEventAgent=%d misd=%d wifiRank=%d wifiAutoJoin=%d\n", wifi, usb, misd, rank, autoJoin);
     return NO;
 }
+static BOOL IHVerifyMemoryHook(void) {
+    int token = -1;
+    if (notify_register_check(IHVPNMemoryEventName, &token) != NOTIFY_STATUS_OK) return NO;
+    BOOL ready = NO;
+    for (unsigned attempt = 0; attempt < 60; ++attempt) {
+        uint64_t state = 0; notify_get_state(token, &state);
+        pid_t pid = (pid_t)(state >> 32); char name[64] = {0};
+        int (*processName)(int, void *, uint32_t) = dlsym(RTLD_DEFAULT, "proc_name");
+        ready = IHVPNMemoryEventMatches(state) && pid > 1 && processName && processName(pid, name, sizeof(name)) > 0 && !strcmp(name, "runningboardd");
+        if (ready) break;
+        usleep(250000);
+    }
+    notify_cancel(token);
+    if (ready) puts("iOSHotspot: event-driven VPN memory hook loaded the installed version");
+    else fprintf(stderr, "iOSHotspot: runningboard VPN memory hook is not ready\n");
+    return ready;
+}
 static BOOL IHVerifyService(void) {
     // 安装重载系统服务后，首次原生初始化可能晚于模块加载；只等待同一后台，不重启或重装。
     double deadline = IHMonotonicTime() + 45;
@@ -122,6 +141,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         if (IHPreparePaths(&error) && IHInstallLaunchDaemon(&error)) return 0;
         fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); return 1;
     }
+    if (argc == 2 && !strcmp(argv[1], "verify-memory-hook")) return IHVerifyMemoryHook() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-hooks")) return IHVerifyHooks() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-service")) return IHVerifyService() ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "verify-stopped-radio")) return IHVerifyStoppedRadio() ? 0 : 1;

@@ -17,6 +17,7 @@ static inline NSString *IHJailbreakPath(NSString *path) {
 #define IHSourceRuntimePath [IHDataDirectory stringByAppendingPathComponent:@"source-runtime.json"]
 #define IHSourceHookPath [IHRuntimeDirectory stringByAppendingPathComponent:@"source-hook.json"]
 #define IHUSBSourceHookPath [IHRuntimeDirectory stringByAppendingPathComponent:@"source-usb-hook.json"]
+#define IHVPNMemoryHookStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"vpn-memory-hook.json"]
 #define IHSharingHookStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"sharing-hooks.json"]
 #define IHWiFiPrefixStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"wifi-prefix.json"]
 #define IHLiveSharingStatePath [IHRuntimeDirectory stringByAppendingPathComponent:@"live-sharing.json"]
