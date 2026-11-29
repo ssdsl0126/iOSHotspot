@@ -63,6 +63,8 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
 @property(nonatomic) unsigned liveInterfaceIndex;
 @property(nonatomic) double liveStartAt,liveChangedAt,liveReadySince;
 @property(nonatomic,copy) NSString *liveNonce,*liveUpstream,*liveIPv6Prefix;
+@property(nonatomic,copy) NSString *liveNAT66Address;
+@property(nonatomic,strong) NSMutableDictionary *nat66SourceCache;
 @property(nonatomic) BOOL liveIPv6Ready;
 @property(nonatomic,strong) NSDictionary *liveBinding;
 @property(nonatomic,strong) NSArray *liveBridges;
@@ -142,6 +144,7 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
   value[@"daemonPID"]=@(getpid());value[@"liveInterfaceIndex"]=@(_liveInterfaceIndex);value[@"liveGateOpen"]=@(_liveGateOpen);
   value[@"vpnBinding"]=_liveBinding?:@{};
   value[@"liveIPv6Prefix"]=_liveIPv6Prefix?:@"";value[@"liveIPv6Ready"]=@(_liveIPv6Ready);
+  value[@"liveNAT66Address"]=_liveNAT66Address?:@"";
   value[@"liveRadioRequested"]=@(_sharingRequested);
   value[@"liveWiFiIPv6"]=@([source isEqual:@"wifi"]&&IHKernelRouteIndex(AF_INET6,"2606:4700:4700::1111")==if_nametoindex("en0"));
  }
@@ -274,7 +277,7 @@ static BOOL IHSameVPNTunnel(NSDictionary *first,NSDictionary *second){
  [result addEntriesFromDictionary:[_store totalsAt:NSDate.date]];
  result[@"lastError"]=_store.lastError.localizedDescription?:(_network.error.length?_network.error:_lastError);
  NSDictionary *capabilities=[self sharingCapabilities];BOOL live=[self usesLiveSharing],vpnSelected=[[self effectiveSource] isEqual:@"vpn"];
- result[@"vpnSharing"]=@{@"supported":capabilities[@"liveSwitchReady"],@"capabilities":capabilities,@"phase":live&&_liveGateOpen&&vpnSelected?@"running":(live&&vpnSelected&&_sharingRequested?@"paused":@"idle"),@"gateOpen":@(_liveGateOpen),@"nonce":_liveNonce?:@"",@"binding":_liveBinding?:@{},@"vpnIPv6":_store.config[@"vpnIPv6"]?:@NO,@"ipv6Forwarding":@(_liveGateOpen&&_liveIPv6Ready),@"backend":@"native-live-ipv6-v2",@"privateOffsets":@NO,@"userspacePacketRelay":@NO,@"error":_lastError?:@""};
+ result[@"vpnSharing"]=@{@"supported":capabilities[@"liveSwitchReady"],@"capabilities":capabilities,@"phase":live&&_liveGateOpen&&vpnSelected?@"running":(live&&vpnSelected&&_sharingRequested?@"paused":@"idle"),@"gateOpen":@(_liveGateOpen),@"nonce":_liveNonce?:@"",@"binding":_liveBinding?:@{},@"vpnIPv6":_store.config[@"vpnIPv6"]?:@NO,@"ipv6Forwarding":@(_liveGateOpen&&_liveIPv6Ready),@"nat66Address":_liveNAT66Address?:@"",@"backend":@(IHSourcePolicyBuild),@"privateOffsets":@NO,@"userspacePacketRelay":@NO,@"error":_lastError?:@""};
  result[@"automaticSource"]=@{@"active":@([_store.config[@"source"] isEqual:@"auto"]),@"requested":@(_sharingRequested),@"wirelessPreserved":@(live),@"phase":_sharingFailed?@"failed":_waitingForUpstream?@"waitingUpstream":(_sharingRequested&&!_liveGateOpen)?(vpnSelected?@"waitingVPN":@"switching"):@"idle"};
  result[@"version"]=@IH_BUILD_VERSION;result[@"osVersion"]=[NSProcessInfo processInfo].operatingSystemVersionString;
  result[@"vpnAutoConnect"]=_vpnConnector.state?:@{@"supported":@NO,@"busy":@NO,@"phase":@"idle",@"error":@""};

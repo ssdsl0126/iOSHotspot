@@ -61,6 +61,8 @@ VPN extension memory expansion is enabled by default, independently of hotspot s
 
 VPN IPv6 Sharing only controls the VPN source. IPv6 for cellular and Wi-Fi sources depends on the upstream network and system prefix advertisements. Clients may obtain IPv6 later than IPv4.
 
+When upstream IPv6 addresses change, NAT rules are resubmitted with a usable source selected by the kernel. Client connectivity resumes while the hotspot session and client prefix are preserved. There are no periodic active probes; automatic reselection is not guaranteed when an address remains valid to the system but loses internet reachability.
+
 ## Hotspot settings and management
 
 - **最大兼容性** (Maximize Compatibility): follows the system Personal Hotspot setting and uses 2.4 GHz when enabled. Try it if a client cannot discover or connect to the hotspot. Changing it may briefly disconnect clients.

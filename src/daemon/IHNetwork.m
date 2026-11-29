@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <unistd.h>
+#import "../common/IHNAT66Source.h"
 
 static CFPropertyListRef (*copyValue)(SCDynamicStoreRef,CFStringRef);
 static CFDictionaryRef (*copyMultiple)(SCDynamicStoreRef,CFArrayRef,CFArrayRef);
@@ -234,8 +235,13 @@ static BOOL IHCellularTransportReady(NSDictionary *ipv4,NSDictionary *ipv6){
 }
 @end
 
+@interface IHNetwork (SourceChanges)
+- (void)noteIPv6SourceChange;
+@end
 static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) {
- IHNetwork *network=(__bridge IHNetwork*)context;[network refresh];if(network.changed)network.changed();
+ IHNetwork *network=(__bridge IHNetwork*)context;
+ if(IHNAT66SourceKeysChanged((__bridge NSArray*)keys))[network noteIPv6SourceChange];
+ [network refresh];if(network.changed)network.changed();
 }
 @implementation IHNetwork {
  void *_client;CFTypeRef _wifi;SCDynamicStoreRef _store;
@@ -246,6 +252,7 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
  NSUInteger _radioGeneration;
  int _routeFD;dispatch_source_t _routeSource,_throttleTimer;
 }
+- (void)noteIPv6SourceChange {_ipv6SourceGeneration++;}
 - (instancetype)init{return [self initWithMonitoring:YES];}
 - (instancetype)initForHotspotControl{return [self initWithMonitoring:NO];}
 - (instancetype)initWithMonitoring:(BOOL)monitor {
@@ -263,8 +270,11 @@ static void storeChanged(SCDynamicStoreRef store,CFArrayRef keys,void *context) 
    _routeFD=socket(PF_ROUTE,SOCK_RAW,0);
    if(_routeFD>=0&&fcntl(_routeFD,F_SETFL,O_NONBLOCK)==0){
     _routeSource=dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,_routeFD,0,dispatch_get_main_queue());__weak IHNetwork *weak=self;
-    dispatch_source_set_event_handler(_routeSource,^{IHNetwork *strong=weak;if(!strong)return;uint8_t buffer[8192];ssize_t count;BOOL relevant=NO;
-     while((count=read(strong->_routeFD,buffer,sizeof(buffer)))>0)for(size_t offset=0;offset+4<=(size_t)count;){uint16_t size;memcpy(&size,buffer+offset,2);if(size<4||size>(size_t)count-offset)break;if(buffer[offset+2]==5&&buffer[offset+3]!=4)relevant=YES;offset+=size;}
+    dispatch_source_set_event_handler(_routeSource,^{IHNetwork *strong=weak;if(!strong)return;uint8_t buffer[8192];ssize_t count;BOOL relevant=NO,sourceChanged=NO;
+     while((count=read(strong->_routeFD,buffer,sizeof(buffer)))>0)for(size_t offset=0;offset+4<=(size_t)count;){uint16_t size;memcpy(&size,buffer+offset,2);if(size<4||size>(size_t)count-offset)break;if(buffer[offset+2]==5){uint8_t type=buffer[offset+3];if(type!=4)relevant=YES;
+      // RTM_NEWADDR/DELADDR/IFINFO/IFINFO2；邻居项和组播成员变化不触发重复选址。
+      if(type==12||type==13||type==14||type==18)sourceChanged=YES;}offset+=size;}
+     if(sourceChanged)[strong noteIPv6SourceChange];
      if(relevant){[strong refresh];if(strong.changed)strong.changed();}
     });int routeFD=_routeFD;dispatch_source_set_cancel_handler(_routeSource,^{close(routeFD);});dispatch_resume(_routeSource);
    }else if(_routeFD>=0){close(_routeFD);_routeFD=-1;}

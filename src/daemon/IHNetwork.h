@@ -4,6 +4,7 @@
 @property(nonatomic, readonly) NSDictionary *snapshot;
 @property(nonatomic, readonly) BOOL available;
 @property(nonatomic, readonly) NSString *error;
+@property(nonatomic, readonly) NSUInteger ipv6SourceGeneration;
 - (instancetype)initForHotspotControl;
 - (void)refresh;
 - (BOOL)setHotspot:(BOOL)on error:(NSError **)error;
