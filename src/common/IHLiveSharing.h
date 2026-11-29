@@ -1,6 +1,7 @@
 #pragma once
 #import "IHSharingRuntime.h"
 #import "IHSharingState.h"
+#import "IHNAT66Source.h"
 #include <arpa/inet.h>
 #include <sys/file.h>
 
@@ -73,6 +74,7 @@ static BOOL IHLiveGatePolicy(NSDictionary *value,int family,BOOL identityReady){
 static BOOL IHLiveGateAllows(NSDictionary *value,int family){
  BOOL identity=IHLiveIdentityReady(value);
  if(family==AF_INET6)identity=identity&&IHKernelRoutesMatch([value[@"liveInterfaceIndex"] unsignedIntValue],YES)&&
+  IHNAT66AddressAssigned(value[@"upstream"],value[@"liveNAT66Address"])&&
   (![value[@"source"] isEqual:@"vpn"]||IHNativeBindingMatches(value[@"vpnBinding"],IHKernelVPNBinding(),YES));
  return IHLiveGatePolicy(value,family,identity);
 }
@@ -107,6 +109,7 @@ static BOOL IHLiveAcknowledgementMatches(NSDictionary *policy,NSDictionary *ack,
  if([policy[@"liveIPv6Ready"] isEqual:@YES]){
   NSSet *prefixes=[ack[@"nat66Prefixes"] isKindOfClass:NSArray.class]?[NSSet setWithArray:ack[@"nat66Prefixes"]]:[NSSet new];
   if(![ack[@"nat66Committed"] isEqual:@YES])return NO;
+  if(!IHNAT66UsableAddress(policy[@"liveNAT66Address"])||![ack[@"nat66Address"] isEqual:policy[@"liveNAT66Address"]])return NO;
   NSMutableSet *unique=[NSMutableSet new];
   for(NSDictionary *bridge in bridges){NSString *prefix=IHLiveIPv6Prefix(policy,bridge[@"natSource"]);if(!prefix||[unique containsObject:prefix]||![prefixes containsObject:prefix])return NO;[unique addObject:prefix];}
  }

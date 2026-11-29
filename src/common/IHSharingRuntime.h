@@ -18,7 +18,7 @@
 #include <sys/socket.h>
 extern char **environ;
 
-static const char *IHSourcePolicyBuild="native-live-ipv6-v2";
+static const char *IHSourcePolicyBuild="native-live-ipv6-v3";
 
 static BOOL IHNativeBindingMatches(NSDictionary *expected,NSDictionary *current,BOOL ipv6){
  if(ipv6)return IHKernelVPNMatches(expected,current);

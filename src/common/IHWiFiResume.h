@@ -12,6 +12,10 @@
 static inline BOOL IHWiFiResumeSourceAllowed(NSString *source) {
     return [source isEqual:@"auto"] || [source isEqual:@"vpn"];
 }
+static inline BOOL IHWiFiResumeContextAllowed(NSDictionary *runtime,BOOL bridgeReady) {
+    return runtime&&[runtime[@"enabled"] isEqual:@YES]&&IHWiFiResumeSourceAllowed(runtime[@"sourceMode"])&&
+        [runtime[@"liveRadioRequested"] isEqual:@YES]&&bridgeReady;
+}
 // 通知只发布原网络的不可逆标识，不传递SSID、密码或驱动参数。
 static inline uint64_t IHWiFiResumeFingerprint(id name) {
     NSData *data=[name isKindOfClass:NSData.class]?name:

@@ -22,6 +22,8 @@
  if(_liveTimer){dispatch_source_cancel(_liveTimer);_liveTimer=nil;}
  _liveStartPending=NO;_liveStartRetried=NO;_liveWasOn=NO;_liveGateOpen=NO;_liveNonce=nil;_liveBridges=nil;_liveBinding=nil;_liveUpstream=nil;_liveInterfaceIndex=0;_liveReadySince=0;
  _liveIPv6Prefix=nil;_liveIPv6Ready=NO;
+ _liveNAT66Address=nil;
+ _nat66SourceCache=nil;
 }
 - (void)reconcileLiveSharing {
  NSDictionary *raw=_network.snapshot[@"sharing"];
@@ -58,13 +60,21 @@
   [self closeLiveGate];_lastError=@"正在等待当前出口的地址、DNS和路由就绪，热点保持连接。";return;
  }
  BOOL ipv6=([@[@"wifi",@"cellular"] containsObject:target?:@""]||([target isEqual:@"vpn"]&&[_store.config[@"vpnIPv6"] boolValue]&&[binding[@"ipv6addresses"] count]&&IHVPNIdentityMatches(binding)))&&IHKernelRoutesMatch(index,YES);
+ if(ipv6&&!_nat66SourceCache)_nat66SourceCache=[NSMutableDictionary new];
+ NSString *natAddress=ipv6?IHNAT66CachedSourceAddress(_nat66SourceCache,name,_network.ipv6SourceGeneration,IHMonotonicTime()):nil;
+ ipv6=ipv6&&natAddress.length>0;
+ // 关闭IPv6或路由暂缺时保留仍有效的选址；恢复时不因空值重复创建代次。
+ if(!ipv6&&IHNAT66AddressAssigned(name,_liveNAT66Address))natAddress=_liveNAT66Address;
+ BOOL natAddressChanged=![_liveNAT66Address?:@"" isEqual:natAddress?:@""];
  BOOL changed=![_liveUpstream isEqual:name]||_liveInterfaceIndex!=index||!_liveNonce.length;
  BOOL bindingChanged=![_liveBinding?:@{} isEqual:binding?:@{}];
- if(changed||bindingChanged||_liveIPv6Ready!=ipv6){
+ if(changed||bindingChanged||natAddressChanged||_liveIPv6Ready!=ipv6){
   [self closeLiveGate];
-  if(changed){_liveNonce=NSUUID.UUID.UUIDString;_liveChangedAt=IHMonotonicTime();_sharingFailed=NO;}
+  // 原生回调按代次重建NAT；源地址轮换也必须换代，不能只修改状态文件。
+  if(changed||natAddressChanged||_liveIPv6Ready!=ipv6){_liveNonce=NSUUID.UUID.UUIDString;_liveChangedAt=IHMonotonicTime();_sharingFailed=NO;}
   _liveUpstream=name;_liveInterfaceIndex=index;_liveBinding=binding;_selectedSource=target;_selectedIdentity=identity;
   _liveIPv6Ready=ipv6;
+  _liveNAT66Address=natAddress;
   if(!_liveIPv6Prefix){struct in6_addr prefix={0};arc4random_buf(prefix.s6_addr,6);prefix.s6_addr[0]=0xfd;char text[INET6_ADDRSTRLEN];if(!inet_ntop(AF_INET6,&prefix,text,sizeof(text))){_sharingFailed=YES;_lastError=@"无法生成无线会话IPv6前缀。";return;}_liveIPv6Prefix=[@(text) stringByAppendingString:@"/64"];}
   _liveGateOpen=NO;_liveReadySince=0;
   if(![self writeSharingRuntimeEnabled:YES error:nil]){_sharingFailed=YES;_lastError=@"无法发布本轮出口，转发保持暂停。";return;}
@@ -97,7 +107,13 @@
  NSDictionary *policy=IHNativeReadJSON(IHSourceRuntimePath),*ack=IHNativeReadJSON(IHLiveSharingStatePath);
  if(ipv6)for(NSDictionary *bridge in bridges){
   NSString *gateway=IHLiveIPv6Gateway(IHLiveIPv6Prefix(policy,bridge[@"natSource"]));
-  if(!gateway||(!IHHasIPv6Address(bridge[@"name"],gateway)&&!IHNativeIfconfig(@[bridge[@"name"],@"inet6",gateway,@"prefixlen",@"64",@"alias"],NULL))){[self closeLiveGate];_sharingFailed=YES;_lastError=@"无法配置本轮热点IPv6网关。";return;}
+  if(!gateway){[self closeLiveGate];_sharingFailed=YES;_lastError=@"本轮热点IPv6前缀无效。";return;}
+  if(!IHHasIPv6Address(bridge[@"name"],gateway)&&!IHNativeIfconfig(@[bridge[@"name"],@"inet6",gateway,@"prefixlen",@"64",@"alias"],NULL)){
+   [self closeLiveGate];
+   // 冷启动时网桥地址仍可能在发布；沿用现有协调事件等待，不把一次暂态失败永久锁死。
+   _sharingFailed=IHMonotonicTime()-_liveChangedAt>=IHHotspotTransitionTimeout;
+   _lastError=_sharingFailed?@"无法配置本轮热点IPv6网关。":@"正在等待热点IPv6网桥地址就绪。";return;
+  }
  }
  BOOL committed=IHNativeProcess([ack[@"pid"] intValue],"misd")&&IHLiveAcknowledgementMatches(policy,ack,bridges);
  if(!committed){

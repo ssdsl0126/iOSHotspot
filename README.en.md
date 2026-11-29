@@ -62,6 +62,8 @@ VPN extension memory expansion is enabled by default, independently of hotspot s
 
 VPN IPv6 Sharing only controls the VPN source. IPv6 for cellular and Wi-Fi sources depends on the upstream network and system prefix advertisements. Clients may obtain IPv6 later than IPv4.
 
+When upstream IPv6 addresses change, NAT rules are resubmitted with a usable source selected by the kernel. Client connectivity resumes while the hotspot session and client prefix are preserved. There are no periodic active probes; automatic reselection is not guaranteed when an address remains valid to the system but loses internet reachability.
+
 ## Hotspot settings and management
 
 - **最大兼容性** (Maximize Compatibility): follows the system Personal Hotspot setting and uses 2.4 GHz when enabled. Try it if a client cannot discover or connect to the hotspot. Changing it may briefly disconnect clients.
@@ -111,7 +113,7 @@ make roothide
 # Equivalent: make build IH_PACKAGE_SCHEME=roothide
 ```
 
-The RootHide package is written to `build/release/com.newbie.ioshotspot_0.3.1+roothide1_iphoneos-arm64e.deb`. This entry point uses `packaging/roothide.xcconfig` and the official [RootHide devkit API files](third_party/roothide-devkit/README.md) included with the source. Theos and RootHide Patcher are not required. The optional Control Center entry still requires CCSupport compatible with your iOS version.
+The RootHide package is written to `build/release/com.newbie.ioshotspot_0.3.5+roothide1_iphoneos-arm64e.deb`. This entry point uses `packaging/roothide.xcconfig` and the official [RootHide devkit API files](third_party/roothide-devkit/README.md) included with the source. Theos and RootHide Patcher are not required. The optional Control Center entry still requires CCSupport compatible with your iOS version.
 
 Alternatively, open `iOSHotspot.xcodeproj`, select the **iOSHotspot** scheme and an iOS device destination, and build; the default Xcode build remains rootless. All `.deb` files are written to `build/release/`. Dependencies reference their original repositories as submodules: [libroot](https://github.com/opa334/libroot) and [QR Code generator](https://github.com/nayuki/QR-Code-generator).
 

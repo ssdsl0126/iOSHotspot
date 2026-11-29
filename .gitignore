@@ -7,6 +7,9 @@
 !/CHANGELOG.md
 !/Makefile
 !/src/
+!/tools/
+/tools/*
+!/tools/nat66-source-probe.m
 !/packaging/
 !/scripts/
 !/third_party/
@@ -15,6 +18,8 @@
 !/scripts/build.sh
 !/scripts/package.sh
 !/scripts/remove-ioshotspot-rootless.sh
+!/scripts/test-wifi-resume.sh
+!/scripts/test-nat66-source.sh
 !/tests/
 /tests/*
 !/tests/vpn_memory_policy_tests.c
@@ -23,6 +28,13 @@
 !/tests/startup_hook_tests.m
 !/tests/install_script_tests.py
 !/tests/uninstall_script_tests.py
+!/tests/wifi_resume_operation_tests.m
+!/tests/wifi_interaction_tests.m
+!/tests/nat66_source_tests.m
+!/tests/nat66_rule_tests.m
+!/tests/nat66_source_event_tests.m
+!/tests/live_sharing_tests.m
+!/tests/unified_sharing_service_tests.m
 /third_party/*
 !/third_party/libroot
 !/third_party/qrcodegen

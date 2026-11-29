@@ -86,6 +86,8 @@ static BOOL IHUpstreamReady(NSString *name){
 #import "WiFiAutoJoin.h"
 #import "ControlCenterWiFi.h"
 #import "WiFiResume.h"
+// 用于核对当前进程实际加载的恢复实现，不触发网络操作。
+__attribute__((visibility("default"))) const char *IHWiFiResumeBuildIdentity(void){return "async-resume-v3";}
 static Boolean IHStart(void *client,const char *external,int mode,unsigned int bridge,xpc_object_t parameters){
  @autoreleasepool{
   if(!IHOriginalStart)return false;
